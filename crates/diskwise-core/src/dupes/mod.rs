@@ -459,8 +459,23 @@ pub fn find(
         .iter()
         .flat_map(|g| g.copies[1..].iter().map(|c| c.path.as_str()))
         .collect();
+    // Files a "mostly the same" pair covers (on its second side) are acted on
+    // through the pair, so they aren't listed again either.
+    let paired: HashSet<&str> = report
+        .near_folders
+        .iter()
+        .filter(|n| {
+            n.copies
+                .get(1)
+                .is_some_and(|c| c.action != Some(Action::Keep))
+        })
+        .flat_map(|n| n.pairs.iter().map(|m| m.second_display.as_str()))
+        .collect();
     for copies in by_hash.values_mut() {
-        copies.retain(|l| !extras.iter().any(|e| inside(&l.file.path, e)));
+        copies.retain(|l| {
+            !extras.iter().any(|e| inside(&l.file.path, e))
+                && !paired.contains(l.file.path.as_str())
+        });
     }
 
     for (hash, copies) in by_hash {
@@ -674,6 +689,21 @@ pub fn choices(keeper: &Copy, copy: &Copy) -> Vec<Action> {
     let mut out = vec![Action::Trash];
     if can_store_once(keeper, copy) {
         out.push(Action::StoreOnce);
+    }
+    out.push(Action::Keep);
+    out
+}
+
+/// What the user can choose for the second folder of a "mostly the same"
+/// pair: store once its shared files (where clones work), the Trash (only a
+/// partial copy: everything in it is in the first), or keep as is.
+pub fn pair_choices(copies: &[Copy], contained: bool) -> Vec<Action> {
+    let mut out = Vec::new();
+    if can_store_once(&copies[0], &copies[1]) {
+        out.push(Action::StoreOnce);
+    }
+    if contained {
+        out.push(Action::Trash);
     }
     out.push(Action::Keep);
     out
@@ -1409,7 +1439,7 @@ mod tests {
             .position(|c| c.path.ends_with("a (1).jpg"))
             .unwrap();
         copies[i].action = Some(Action::Trash);
-        let plan = act::plan(&copies, false);
+        let plan = act::plan(&copies, false, false);
         assert!(plan.warning().unwrap().contains("Lightroom catalog"));
         std::fs::remove_dir_all(&d).unwrap();
     }

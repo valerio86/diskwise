@@ -60,6 +60,23 @@ pub struct NearFolders {
     /// Everything in `b` is also in `a` (a partial copy), rather than the two
     /// being mostly the same.
     pub contained: bool,
+    /// `a` (kept) and `b` with its suggested action: "store once" the files
+    /// `b` shares with `a` (each becomes a clone of its match), or, for a
+    /// partial copy, the Trash. `frees` on `b` is what store once frees.
+    pub copies: Vec<Copy>,
+    pub reclaimable: u64,
+    /// Matched files (first side, second side), for folding them out of the
+    /// file groups. Worked out again before acting.
+    #[serde(skip)]
+    pub(crate) pairs: Vec<Matched>,
+}
+
+/// One file of the second folder and the file of the first with the same contents.
+#[derive(Debug, Clone)]
+pub(crate) struct Matched {
+    pub first: PathBuf,
+    pub second: PathBuf,
+    pub second_display: String,
 }
 
 /// What `find` found.
@@ -293,7 +310,7 @@ pub(super) fn find(
                 .map(move |l| (l.file.path.as_str(), h.as_str(), l.file.size))
         })
         .collect();
-    let (near, near_read) = find_near(snap, differing, &known, &sizes, &extras, ctx.prefs);
+    let (near, near_read) = find_near(snap, differing, &known, &sizes, &extras, ctx);
     Found {
         groups: out,
         kept: kept_out,
@@ -311,8 +328,9 @@ fn find_near(
     known: &HashMap<&str, &str>,
     dupes: &[(&str, &str, u64)],
     covered: &[String],
-    prefs: &super::Prefs,
+    ctx: &Ctx,
 ) -> (Vec<NearFolders>, u64) {
+    let prefs = ctx.prefs;
     let under = |p: &str, f: &str| p == f || inside(p, f);
     // A cheap estimate first, from large files already known to be duplicated:
     // bytes under `a` whose contents also sit under `b`.
@@ -376,11 +394,104 @@ fn find_near(
         if let Some(n) = compare(snap, &a, &b, known, &mut hashes)
             && (n.permille >= NEAR_PERMILLE || n.contained)
         {
-            out.push(n);
+            // Files inside an exact folder copy are dealt with there.
+            let mut n = n;
+            n.pairs
+                .retain(|m| !covered.iter().any(|c| inside(&m.second_display, c)));
+            out.push(with_action(snap, n, ctx));
         }
     }
     out.sort_by(|x, y| y.same_bytes.cmp(&x.same_bytes).then(x.a.cmp(&y.a)));
     (out, hashes.read)
+}
+
+/// Give a near pair its two "copies" and the suggested action for the second:
+/// store once its shared files where clones work (nothing is lost, paths
+/// stay), else your call (a partial copy can also go to the Trash).
+fn with_action(snap: &Snapshot, mut n: NearFolders, ctx: &Ctx) -> NearFolders {
+    let (ra, rb) = (
+        PathBuf::from(snap.real_path(&n.a)),
+        PathBuf::from(snap.real_path(&n.b)),
+    );
+    let dev = |p: &Path| std::fs::symlink_metadata(p).map(|m| m.dev()).unwrap_or(0);
+    let mtime = |p: &Path| std::fs::symlink_metadata(p).map(|m| m.mtime()).unwrap_or(0);
+    // What store once would free: the second side's matched files that don't
+    // already share storage.
+    n.reclaimable = n
+        .pairs
+        .iter()
+        .map(|m| match std::fs::symlink_metadata(&m.second) {
+            Ok(meta) if meta.nlink() == 1 => {
+                let allocated = meta.blocks() * 512;
+                private_size(&m.second).map_or(allocated, |p| p.min(allocated))
+            }
+            _ => 0,
+        })
+        .sum();
+    let copy = |path: &str, real: &Path, frees: u64| Copy {
+        path: path.to_string(),
+        allocated: 0,
+        frees,
+        mtime: mtime(real),
+        created: 0,
+        shared: None,
+        action: None,
+        synced: false,
+        dev: dev(real),
+        can_clone: crate::platform::can_clone(real),
+        reference: None,
+    };
+    n.copies = vec![copy(&n.a, &ra, 0), copy(&n.b, &rb, n.reclaimable)];
+    let synced = ctx.synced.iter().any(|s| n.b == *s || inside(&n.b, s));
+    n.copies[1].synced = synced;
+    n.copies[1].action = Some(if n.reclaimable == 0 && !n.contained {
+        Action::Nothing
+    } else if synced {
+        Action::Review
+    } else if super::can_store_once(&n.copies[0], &n.copies[1]) {
+        Action::StoreOnce
+    } else {
+        Action::Review
+    });
+    n
+}
+
+/// Compare two folders again right before acting on them (no cache, no budget).
+pub(super) fn compare_now(snap: &Snapshot, a: &str, b: &str) -> Option<NearFolders> {
+    let mut hashes = NearHashes {
+        hashes: HashMap::new(),
+        budget: u64::MAX,
+        read: 0,
+    };
+    let n = compare(snap, a, b, &HashMap::new(), &mut hashes)?;
+    // Keep the caller's orientation (compare may put the other side first).
+    Some(if n.a == a { n } else { flip(n) })
+}
+
+fn flip(n: NearFolders) -> NearFolders {
+    let pairs = n
+        .pairs
+        .iter()
+        .map(|m| Matched {
+            first: m.second.clone(),
+            second: m.first.clone(),
+            second_display: String::new(),
+        })
+        .collect();
+    NearFolders {
+        a: n.b,
+        b: n.a,
+        size_a: n.size_b,
+        size_b: n.size_a,
+        files_a: n.files_b,
+        files_b: n.files_a,
+        only_a: n.only_b,
+        only_b: n.only_a,
+        only_a_count: n.only_b_count,
+        only_b_count: n.only_a_count,
+        pairs,
+        ..n
+    }
 }
 
 /// Compare two folders by content, wherever files sit inside them.
@@ -432,62 +543,63 @@ fn compare(
     let ka: Vec<Option<(u64, String)>> = fa.iter().map(|f| key(a, f, &sizes_b)).collect();
     let kb: Vec<Option<(u64, String)>> = fb.iter().map(|f| key(b, f, &sizes_a)).collect();
     drop(key);
-    let mut count_b: HashMap<&(u64, String), u64> = HashMap::new();
-    for k in kb.iter().flatten() {
-        *count_b.entry(k).or_default() += 1;
-    }
-    let rel_b: HashMap<&str, &Option<(u64, String)>> =
-        fb.iter().map(|f| f.0.as_str()).zip(kb.iter()).collect();
-    let (mut same, mut moved) = (0u64, 0u64);
-    let mut only_a = Vec::new();
-    let mut only_a_count = 0;
-    for (f, k) in fa.iter().zip(&ka) {
-        let matched = k
-            .as_ref()
-            .and_then(|k| count_b.get_mut(k))
-            .filter(|n| **n > 0);
-        match matched {
-            Some(n) => {
-                *n -= 1;
-                same += f.1;
-                if rel_b
-                    .get(f.0.as_str())
-                    .is_none_or(|kb| kb.as_ref() != k.as_ref())
-                {
-                    moved += 1;
-                }
-            }
-            None => {
-                only_a_count += 1;
-                if only_a.len() < NEAR_LIST {
-                    only_a.push(f.0.clone());
-                }
-            }
+    // Match files: same place and contents first, then same contents anywhere
+    // (renamed or moved).
+    let rel_b: HashMap<&str, usize> = fb
+        .iter()
+        .enumerate()
+        .map(|(j, f)| (f.0.as_str(), j))
+        .collect();
+    let mut by_key: HashMap<&(u64, String), Vec<usize>> = HashMap::new();
+    for (j, k) in kb.iter().enumerate().rev() {
+        if let Some(k) = k {
+            by_key.entry(k).or_default().push(j);
         }
     }
-    // What's left in count_b is only on b's side.
-    let mut left = count_b;
-    let mut only_b = Vec::new();
-    let mut only_b_count = 0;
-    for (f, k) in fb.iter().zip(&kb) {
-        let still = k.as_ref().and_then(|k| left.get_mut(k)).filter(|n| **n > 0);
-        match still {
-            Some(n) => {
-                *n -= 1;
-                only_b_count += 1;
-                if only_b.len() < NEAR_LIST {
-                    only_b.push(f.0.clone());
-                }
-            }
-            None if k.is_none() => {
-                only_b_count += 1;
-                if only_b.len() < NEAR_LIST {
-                    only_b.push(f.0.clone());
-                }
-            }
-            None => {}
+    let (mut used_a, mut used_b) = (vec![false; fa.len()], vec![false; fb.len()]);
+    let mut matched: Vec<(usize, usize)> = Vec::new();
+    for (i, (f, k)) in fa.iter().zip(&ka).enumerate() {
+        if let (Some(k), Some(&j)) = (k, rel_b.get(f.0.as_str()))
+            && kb[j].as_ref() == Some(k)
+        {
+            used_a[i] = true;
+            used_b[j] = true;
+            matched.push((i, j));
         }
     }
+    let mut moved = 0;
+    for (i, k) in ka.iter().enumerate() {
+        let Some(k) = k.as_ref().filter(|_| !used_a[i]) else {
+            continue;
+        };
+        if let Some(q) = by_key.get_mut(k)
+            && let Some(j) = std::iter::from_fn(|| q.pop()).find(|&j| !used_b[j])
+        {
+            used_a[i] = true;
+            used_b[j] = true;
+            matched.push((i, j));
+            moved += 1;
+        }
+    }
+    let unmatched = |files: &[(String, u64, PathBuf)], used: &[bool]| -> (Vec<String>, u64) {
+        let names: Vec<&String> = files
+            .iter()
+            .zip(used)
+            .filter(|(_, u)| !**u)
+            .map(|(f, _)| &f.0)
+            .collect();
+        (
+            names
+                .iter()
+                .take(NEAR_LIST)
+                .map(|s| s.to_string())
+                .collect(),
+            names.len() as u64,
+        )
+    };
+    let (only_a, only_a_count) = unmatched(&fa, &used_a);
+    let (only_b, only_b_count) = unmatched(&fb, &used_b);
+    let same: u64 = matched.iter().map(|&(i, _)| fa[i].1).sum();
     let (size_a, size_b): (u64, u64) = (fa.iter().map(|f| f.1).sum(), fb.iter().map(|f| f.1).sum());
     let permille = (same as u128 * 1000 / size_a.max(size_b).max(1) as u128) as u32;
     // A partial copy: everything on one side is also on the other (and it's
@@ -502,6 +614,14 @@ fn compare(
     } else {
         (super::copy_penalty(b), b) < (super::copy_penalty(a), a)
     };
+    let pairs: Vec<Matched> = matched
+        .iter()
+        .map(|&(i, j)| Matched {
+            first: fa[i].2.clone(),
+            second: fb[j].2.clone(),
+            second_display: format!("{b}/{}", fb[j].0),
+        })
+        .collect();
     let n = NearFolders {
         a: a.to_string(),
         b: b.to_string(),
@@ -517,8 +637,19 @@ fn compare(
         only_b_count,
         moved,
         contained,
+        copies: Vec::new(),
+        reclaimable: 0,
+        pairs,
     };
     Some(if swap {
+        let pairs = matched
+            .iter()
+            .map(|&(i, j)| Matched {
+                first: fb[j].2.clone(),
+                second: fa[i].2.clone(),
+                second_display: format!("{a}/{}", fa[i].0),
+            })
+            .collect();
         NearFolders {
             a: n.b,
             b: n.a,
@@ -530,6 +661,7 @@ fn compare(
             only_b: n.only_a,
             only_a_count: n.only_b_count,
             only_b_count: n.only_a_count,
+            pairs,
             ..n
         }
     } else {
@@ -937,6 +1069,19 @@ mod tests {
         );
         assert_eq!(n.only_b_count, 0, "git internals don't count: {n:?}");
         assert_eq!(n.only_a_count, 2);
+        // Its files are acted on through the pair, not listed again as files.
+        let listed: Vec<&str> = r
+            .groups
+            .iter()
+            .flat_map(|g| &g.copies)
+            .map(|c| c.path.as_str())
+            .collect();
+        assert!(
+            listed.iter().all(|p| !p.contains("/Downloads/P/")),
+            "{listed:?}"
+        );
+        assert_eq!(n.copies.len(), 2);
+        assert!(n.reclaimable > 0);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

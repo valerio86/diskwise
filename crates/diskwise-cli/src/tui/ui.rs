@@ -658,10 +658,11 @@ fn draw_dupes(f: &mut Frame, app: &App, area: Rect) {
                 .map(|(l, n)| format!("{n} {l}"))
                 .collect::<Vec<_>>()
                 .join(" · ");
-            let what = if g.folder {
-                format!("folder · {} files", g.files)
-            } else {
-                format!("file · {}", human_bytes(g.size))
+            let what = match &g.near {
+                Some(n) if n.contained => "partial copy".to_string(),
+                Some(n) => format!("{}% the same", n.permille / 10),
+                None if g.folder => format!("folder · {} files", g.files),
+                None => format!("file · {}", human_bytes(g.size)),
             };
             Row::new(vec![
                 Cell::from(Line::from(human_bytes(g.reclaimable)).right_aligned()),
@@ -676,28 +677,6 @@ fn draw_dupes(f: &mut Frame, app: &App, area: Rect) {
                 Style::new()
             })
         })
-        .chain(app.dupe_near.iter().enumerate().map(|(j, n)| {
-            let i = app.dupe_groups.len() + j;
-            let what = if n.contained {
-                "partial copy".to_string()
-            } else {
-                format!("{}% the same", n.permille / 10)
-            };
-            Row::new(vec![
-                Cell::from(
-                    Line::from(Span::styled(human_bytes(n.same_bytes), muted())).right_aligned(),
-                ),
-                Cell::from("2 folders"),
-                Cell::from(Span::styled(what, muted())),
-                Cell::from(middle_ellipsis(&tilde(&n.b), path_width)),
-                Cell::from(Span::styled("differ: info only", muted())),
-            ])
-            .style(if i == app.dupe_sel {
-                th().selected()
-            } else {
-                Style::new()
-            })
-        }))
         .collect();
     let table = Table::new(
         rows,
@@ -744,9 +723,27 @@ fn draw_near_details(f: &mut Frame, app: &App, n: &diskwise_core::dupes::NearFol
     } else {
         ("folder", "folder")
     };
+    let second = app
+        .selected_group()
+        .and_then(|g| g.copies.get(1))
+        .and_then(|c| c.action);
+    let action_line = match second {
+        Some(DupeAction::StoreOnce) => {
+            "  The second: store once. Files it shares become clones (names and places stay). space to change."
+        }
+        Some(DupeAction::Trash) => {
+            "  The second: to the Trash. All of it is in the first (under the first's names). space to change."
+        }
+        Some(DupeAction::Keep) => "  The second: kept as it is, and remembered. space to change.",
+        Some(DupeAction::Nothing) => {
+            "  The second's shared files already share storage with the first."
+        }
+        _ => "  The second: your call (space to choose).",
+    };
     let lines = vec![
         folder(0, la, &n.a, n.size_a, n.files_a),
         folder(1, lb, &n.b, n.size_b, n.files_b),
+        Line::from(Span::styled(action_line, muted())),
         Line::from(Span::styled(
             format!("  Only in the first: {}", list(&n.only_a, n.only_a_count)),
             muted(),
@@ -757,7 +754,7 @@ fn draw_near_details(f: &mut Frame, app: &App, n: &diskwise_core::dupes::NearFol
         )),
         Line::from(Span::styled(
             format!(
-                "  {}{}. They differ, so diskwise won't act on them: ⏎ shows one in Browse.",
+                "  {}{}.",
                 if n.contained {
                     format!(
                         "Everything in the second is also in the first ({})",
@@ -1286,9 +1283,9 @@ mod tests {
         app.request_dupe_actions();
         show("dupes-confirm", &app);
         app.modal = None;
-        if !app.dupe_near.is_empty() {
-            app.dupe_sel = app.dupe_groups.len();
-            app.copy_sel = 0;
+        if let Some(i) = app.dupe_groups.iter().position(|g| g.partial) {
+            app.dupe_sel = i;
+            app.copy_sel = 1;
             show("dupes-near", &app);
         }
     }

@@ -14,6 +14,10 @@ use super::{App, Modal, ancestors, step};
 pub struct DupeGroup {
     /// Stable while listed (see `dupes::group_id`).
     pub id: String,
+    /// A pair of folders that are mostly the same (store once acts on the
+    /// files they share; the Trash only on a partial copy).
+    pub partial: bool,
+    pub near: Option<dupes::NearFolders>,
     pub folder: bool,
     /// Files in one copy (1 for a file).
     pub files: u64,
@@ -95,13 +99,23 @@ impl App {
     pub fn set_dupes(&mut self, r: dupes::Report) {
         // Keep the selection on the same group if it's still there.
         let selected = self.selected_group().map(|g| g.id.clone());
-        let selected_near = self.selected_near().map(|n| (n.a.clone(), n.b.clone()));
+        // Folders, then folders that are mostly the same, then files: acting
+        // on a folder or a pair covers the files inside it.
+        let near = r.near_folders.into_iter().map(|n| {
+            let copies = n.copies.clone();
+            (true, n.files_b, n.size_b, copies, Some(n))
+        });
         let mut groups: Vec<DupeGroup> = r
             .folders
             .into_iter()
-            .map(|g| (true, g.files, g.size, g.copies))
-            .chain(r.groups.into_iter().map(|g| (false, 1, g.size, g.copies)))
-            .map(|(folder, files, size, mut copies)| {
+            .map(|g| (true, g.files, g.size, g.copies, None))
+            .chain(near)
+            .chain(
+                r.groups
+                    .into_iter()
+                    .map(|g| (false, 1, g.size, g.copies, None)),
+            )
+            .map(|(folder, files, size, mut copies, near)| {
                 // Put back what the user chose this session.
                 let id = dupes::group_id(&copies);
                 let reclaimable = self
@@ -114,12 +128,16 @@ impl App {
                     size,
                     copies,
                     reclaimable,
+                    partial: near.is_some(),
+                    near,
                 }
             })
             .collect();
         // Groups whose last extra copy was kept as it is can drop to nothing.
         groups.retain(|g| {
-            g.reclaimable > 0 || g.copies[1..].iter().any(|c| c.action != Some(Action::Keep))
+            g.partial
+                || g.reclaimable > 0
+                || g.copies[1..].iter().any(|c| c.action != Some(Action::Keep))
         });
         self.dupe_groups = groups;
         self.dupe_state = DupeState::Ready {
@@ -131,29 +149,19 @@ impl App {
             .unwrap_or(0)
             .min(self.dupe_groups.len().saturating_sub(1));
         self.copy_sel = 0;
-        self.dupe_near = r.near_folders;
-        // A selected "mostly the same" pair stays selected (by its folders).
-        if let Some((a, b)) = selected_near
-            && let Some(i) = self.dupe_near.iter().position(|n| n.a == a && n.b == b)
-        {
-            self.dupe_sel = self.dupe_groups.len() + i;
-        }
     }
 
     pub fn selected_group(&self) -> Option<&DupeGroup> {
         self.dupe_groups.get(self.dupe_sel)
     }
 
-    /// The selected "mostly the same" pair (listed after the groups).
+    /// The selected group, if it's a pair of folders that are mostly the same.
     pub fn selected_near(&self) -> Option<&dupes::NearFolders> {
-        self.dupe_sel
-            .checked_sub(self.dupe_groups.len())
-            .and_then(|i| self.dupe_near.get(i))
+        self.selected_group().and_then(|g| g.near.as_ref())
     }
 
-    /// Rows in the Duplicates list: groups, then "mostly the same" pairs.
     pub fn dupe_rows(&self) -> usize {
-        self.dupe_groups.len() + self.dupe_near.len()
+        self.dupe_groups.len()
     }
 
     pub fn dupes_reclaimable(&self) -> u64 {
@@ -166,10 +174,7 @@ impl App {
     }
 
     pub fn move_copy(&mut self, delta: isize) {
-        let n = match self.selected_near() {
-            Some(_) => 2,
-            None => self.selected_group().map_or(0, |g| g.copies.len()),
-        };
+        let n = self.selected_group().map_or(0, |g| g.copies.len());
         self.copy_sel = step(self.copy_sel, delta, n);
     }
 
@@ -184,9 +189,6 @@ impl App {
     /// Change what happens to the selected copy: Trash → Store once (where
     /// possible) → Keep as is (remembered) → Trash …
     pub fn cycle_action(&mut self) {
-        if self.near_only_info() {
-            return;
-        }
         let (i, sel) = (self.copy_sel, self.dupe_sel);
         let Some(g) = self.dupe_groups.get(sel) else {
             return;
@@ -200,7 +202,10 @@ impl App {
             self.status = Some(Action::Nothing.explain().into());
             return;
         }
-        let options = dupes::choices(keeper, copy);
+        let options = match &g.near {
+            Some(n) => dupes::pair_choices(&g.copies, n.contained),
+            None => dupes::choices(keeper, copy),
+        };
         let now = copy.action;
         let next = match options.iter().position(|a| Some(*a) == now) {
             Some(p) => options[(p + 1) % options.len()],
@@ -263,9 +268,6 @@ impl App {
 
     /// Ask which folder around the selected copy holds intentional duplicates.
     pub fn request_intentional(&mut self) {
-        if self.near_only_info() {
-            return;
-        }
         let Some(g) = self.selected_group() else {
             return;
         };
@@ -341,23 +343,21 @@ impl App {
         self.status = Some("Forgotten. Checking duplicates again…".into());
     }
 
-    /// Explain why nothing happens to a "mostly the same" pair.
+    /// For a pair of folders that are mostly the same, the first is always
+    /// the one kept as it is: explain instead of swapping.
     fn near_only_info(&mut self) -> bool {
         if self.selected_near().is_none() {
             return false;
         }
-        self.modal = Some(Modal::Message {
-            title: "These folders differ".into(),
-            body: "They're mostly the same, but not identical, so diskwise doesn't act on them. Press ⏎ to look at either in Browse, and keep, merge or move them yourself.".into(),
-        });
+        self.status = Some(
+            "For folders that are mostly the same, the first stays as it is and only files the second shares with it change."
+                .into(),
+        );
         true
     }
 
     /// Ask to carry out the selected group's chosen actions.
     pub fn request_dupe_actions(&mut self) {
-        if self.near_only_info() {
-            return;
-        }
         if !self.live {
             self.modal = Some(Modal::Message {
                 title: "Scan again first".into(),
@@ -368,7 +368,7 @@ impl App {
         let Some(g) = self.selected_group() else {
             return;
         };
-        let plan = act::plan(&g.copies, g.folder);
+        let plan = act::plan(&g.copies, g.folder, g.partial);
         if plan.steps.is_empty() {
             self.modal = Some(Modal::Message {
                 title: "Nothing chosen yet".into(),
@@ -456,17 +456,10 @@ impl App {
 
     /// Show the selected copy (or the nearest folder of it that's listed) in Browse.
     pub fn reveal_copy(&mut self) {
-        let path = match (self.selected_near(), self.selected_group()) {
-            (Some(n), _) => {
-                if self.copy_sel == 0 {
-                    n.a.clone()
-                } else {
-                    n.b.clone()
-                }
-            }
-            (None, Some(g)) => g.copies[self.copy_sel].path.clone(),
-            (None, None) => return,
+        let Some(g) = self.selected_group() else {
+            return;
         };
+        let path = g.copies[self.copy_sel].path.clone();
         let shown = std::iter::once(path.as_str())
             .chain(ancestors(&path))
             .find(|p| self.locate(p).is_some_and(|i| !i.is_empty()))
@@ -630,6 +623,53 @@ mod tests {
         app.forget_remembered(&items[0].key);
         assert!(app.prefs.remembered().is_empty());
         assert!(app.modal.is_none());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_partial_copy_can_go_to_the_trash() {
+        let d = dir("pair");
+        let big =
+            |seed: u8| -> Vec<u8> { (0..(4u32 << 20)).map(|i| (i % 233) as u8 ^ seed).collect() };
+        for i in 0..5u8 {
+            write(&d.join(format!("Full/P/f{i}.bin")), &big(i));
+        }
+        write(&d.join("Full/own.txt"), b"x");
+        write(&d.join("Part/P/f0.bin"), &big(0));
+        write(&d.join("Part/P/renamed.bin"), &big(1));
+        write(&d.join("Part/P/f2.bin"), &big(2)); // 12 MB: over the 10 MB minimum
+        write(&d.join("Part/other.txt"), b"y");
+        let mut app = app_for(&d);
+        let i = app
+            .dupe_groups
+            .iter()
+            .position(|g| g.partial)
+            .expect("a pair");
+        app.dupe_sel = i;
+        app.copy_sel = 1;
+        // Its files aren't listed again as file groups.
+        assert_eq!(
+            app.dupe_groups.len(),
+            1,
+            "only the pair: {:?}",
+            app.dupe_groups
+                .iter()
+                .map(|g| &g.copies[0].path)
+                .collect::<Vec<_>>()
+        );
+        while app.selected_group().unwrap().copies[1].action != Some(Action::Trash) {
+            app.cycle_action();
+        }
+        app.request_dupe_actions();
+        let Some(Modal::ConfirmDupes { plan, .. }) = app.modal.take() else {
+            panic!("expected a confirmation");
+        };
+        assert!(plan[0].target.partial);
+        let msg = app.apply_dupes(&plan, |p: &Path| {
+            std::fs::remove_dir_all(p).map_err(|e| e.to_string())
+        });
+        assert!(msg.contains("Trash"), "{msg}");
+        assert!(!d.join("Part/P").exists() && d.join("Full/P/f1.bin").exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

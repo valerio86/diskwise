@@ -118,8 +118,6 @@ pub struct App {
     // ── Duplicates tab ──
     pub dupe_state: DupeState,
     pub dupe_groups: Vec<DupeGroup>,
-    /// Folders that are mostly the same (information only).
-    pub dupe_near: Vec<diskwise_core::dupes::NearFolders>,
     pub dupe_sel: usize,
     /// Which copy of the selected group is selected (0 = the keeper).
     pub copy_sel: usize,
@@ -164,7 +162,6 @@ impl App {
             protection: Protection::for_platform(platform),
             dupe_state: DupeState::NotStarted,
             dupe_groups: Vec::new(),
-            dupe_near: Vec::new(),
             dupe_sel: 0,
             copy_sel: 0,
             prefs: Default::default(),

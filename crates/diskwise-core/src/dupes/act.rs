@@ -34,6 +34,11 @@ pub struct Target {
     pub copy: String,
     /// Folder copies are compared and acted on as whole folders.
     pub folder: bool,
+    /// A "mostly the same" pair: store once acts on the files the two share
+    /// (each copy's file becomes a clone of its match); the Trash only takes a
+    /// copy whose every file is also in the keeper.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 /// What an action did.
@@ -129,7 +134,7 @@ impl GroupPlan {
 
 /// The steps for a group (keeper first in `copies`): each extra copy set to
 /// Trash or Store once.
-pub fn plan(copies: &[super::Copy], folder: bool) -> GroupPlan {
+pub fn plan(copies: &[super::Copy], folder: bool, partial: bool) -> GroupPlan {
     let keeper = &copies[0].path;
     let mut out = GroupPlan::default();
     for c in &copies[1..] {
@@ -147,6 +152,7 @@ pub fn plan(copies: &[super::Copy], folder: bool) -> GroupPlan {
                 keeper: keeper.clone(),
                 copy: c.path.clone(),
                 folder,
+                partial,
             },
             how,
             bytes: c.frees,
@@ -174,6 +180,9 @@ pub fn check(snap: &Snapshot, protection: &Protection, t: &Target) -> Result<(),
     }
     let changed = |p: &str| format!("{p} has changed since the scan. Scan again first.");
     let (copy, keeper) = (real(snap, &t.copy), real(snap, &t.keeper));
+    if t.partial {
+        return compare_pair(snap, t).map(|_| ());
+    }
     if t.folder {
         for (display, path) in [(&t.copy, &copy), (&t.keeper, &keeper)] {
             let meta = fs::symlink_metadata(path).map_err(|_| changed(display))?;
@@ -226,6 +235,9 @@ pub fn apply(
 ) -> Result<Done, String> {
     check(snap, protection, t)?;
     let (copy, keeper) = (real(snap, &t.copy), real(snap, &t.keeper));
+    if t.partial {
+        return apply_pair(snap, t, how, &copy, &keeper, trash);
+    }
     match how {
         How::Trash => {
             trash(&copy)?;
@@ -255,6 +267,85 @@ pub fn apply(
                 }
                 Ok(done)
             }
+        }
+    }
+}
+
+/// Compare a "mostly the same" pair again, as it is now.
+fn compare_pair(snap: &Snapshot, t: &Target) -> Result<folders::NearFolders, String> {
+    for p in [&t.copy, &t.keeper] {
+        if !fs::symlink_metadata(real(snap, p)).is_ok_and(|m| m.is_dir()) {
+            return Err(format!("{p} has changed since the scan. Scan again first."));
+        }
+    }
+    let n = folders::compare_now(snap, &t.keeper, &t.copy).ok_or_else(|| {
+        format!(
+            "Couldn't compare {} and {} (unreadable or unusual entries).",
+            t.copy, t.keeper
+        )
+    })?;
+    if n.pairs.is_empty() {
+        return Err(format!(
+            "{} no longer shares any files with {}.",
+            t.copy, t.keeper
+        ));
+    }
+    Ok(n)
+}
+
+fn apply_pair(
+    snap: &Snapshot,
+    t: &Target,
+    how: How,
+    copy: &Path,
+    keeper: &Path,
+    trash: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<Done, String> {
+    let n = compare_pair(snap, t)?;
+    match how {
+        How::Trash => {
+            // Only a copy whose every file is also in the keeper.
+            if n.only_b_count > 0 {
+                return Err(format!(
+                    "{} has {} file(s) that aren't in {} (e.g. {}), so it won't go to the Trash.",
+                    t.copy,
+                    n.only_b_count,
+                    t.keeper,
+                    n.only_b.first().map(String::as_str).unwrap_or("?")
+                ));
+            }
+            trash(copy)?;
+            crate::actions::verify_gone(copy)?;
+            Ok(Done::default())
+        }
+        How::StoreOnce => {
+            if !crate::platform::can_clone(copy) {
+                return Err(format!("{}'s volume can't make clones.", t.copy));
+            }
+            if fs::symlink_metadata(copy).map(|m| m.dev()).ok()
+                != fs::symlink_metadata(keeper).map(|m| m.dev()).ok()
+            {
+                return Err(format!(
+                    "{} and {} are on different volumes, so they can't share storage.",
+                    t.copy, t.keeper
+                ));
+            }
+            let mut done = Done::default();
+            for m in &n.pairs {
+                match store_once_file(&m.first, &m.second) {
+                    Ok(true) => done.cloned += 1,
+                    Ok(false) => done.already_shared += 1,
+                    Err(e) if done.cloned == 0 => return Err(e),
+                    Err(e) => {
+                        done.stopped = Some(format!(
+                            "{e} ({} file(s) before it were already stored once; the rest weren't changed)",
+                            done.cloned
+                        ));
+                        break;
+                    }
+                }
+            }
+            Ok(done)
         }
     }
 }
@@ -435,6 +526,7 @@ mod tests {
             keeper: d.join(keeper).display().to_string(),
             copy: d.join(copy).display().to_string(),
             folder,
+            partial: false,
         }
     }
 
@@ -598,6 +690,50 @@ mod tests {
                 private_size(&d.join("store/a.bin"))
             );
         }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn pair_target(d: &Path, keeper: &str, copy: &str) -> Target {
+        Target {
+            partial: true,
+            ..target(d, keeper, copy, true)
+        }
+    }
+
+    #[test]
+    fn mostly_the_same_pairs() {
+        let d = dir("pairs");
+        let big = |seed: u8| content(seed, 3 << 20);
+        for i in 0..4u8 {
+            write(&d.join(format!("Full/P/sub/f{i}.mov")), &big(40 + i));
+        }
+        // A partial copy, one file renamed.
+        write(&d.join("Part/P/f0.mov"), &big(40));
+        write(&d.join("Part/P/renamed.mov"), &big(41));
+        let snap = scan(&d);
+        let t = pair_target(&d, "Full/P", "Part/P");
+
+        // Trash is only for a copy whose every file is in the keeper.
+        write(&d.join("Part/P/own.txt"), b"only here");
+        let err = apply(&snap, &protection(), &t, How::Trash, &no_trash).unwrap_err();
+        assert!(err.contains("aren't in"), "{err}");
+        fs::remove_file(d.join("Part/P/own.txt")).unwrap();
+
+        if crate::platform::can_clone(&d) {
+            let done = apply(&snap, &protection(), &t, How::StoreOnce, &no_trash).unwrap();
+            assert_eq!(done.cloned, 2, "the matching and the renamed file");
+            assert_eq!(fs::read(d.join("Part/P/renamed.mov")).unwrap(), big(41));
+            #[cfg(target_os = "macos")]
+            assert_eq!(private_size(&d.join("Part/P/renamed.mov")), Some(0));
+        }
+        let gone = std::cell::Cell::new(false);
+        let fake = |p: &Path| {
+            gone.set(true);
+            fs::remove_dir_all(p).map_err(|e| e.to_string())
+        };
+        apply(&snap, &protection(), &t, How::Trash, &fake).unwrap();
+        assert!(gone.get() && !d.join("Part/P").exists());
+        assert!(d.join("Full/P/sub/f1.mov").exists());
         fs::remove_dir_all(&d).unwrap();
     }
 
