@@ -394,6 +394,7 @@ fn print_dupes(r: &diskwise_core::dupes::Report, top: usize) {
         for (i, c) in g.copies.iter().enumerate() {
             let mark = mark(i, c.action);
             let note = match c.shared {
+                _ if i > 0 && c.reference.is_some() => "  (something may refer to it)",
                 Some(Shared::HardLink) => "  (hard link: frees nothing)",
                 Some(Shared::Clone) if c.frees == 0 => "  (clone: frees nothing)",
                 Some(Shared::Clone) => "  (partly shared with another file)",

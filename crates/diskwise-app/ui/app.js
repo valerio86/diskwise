@@ -829,6 +829,7 @@ function renderDupeDetail() {
         { class: "dp-copy-body" },
         h("p", { class: "dp-explain" }, c.explain),
         c.synced && i > 0 ? h("p", { class: "dp-note" }, "In a synced folder: deleting it removes it on every synced device too.") : null,
+        c.reference && i > 0 ? h("p", { class: "dp-note" }, `${c.reference} Store once keeps that path working.`) : null,
         h(
           "div",
           { class: "dp-controls" },

@@ -708,7 +708,8 @@ fn draw_dupe_details(f: &mut Frame, app: &App, area: Rect) {
         let (label, style) = dupe_label(i, c.action);
         let pointer = if i == app.copy_sel { "❯ " } else { "  " };
         let note = match c.shared {
-            _ if c.synced => "  (synced folder)",
+            _ if c.synced && i > 0 => "  (synced folder)",
+            _ if c.reference.is_some() && i > 0 => "  (may be referred to)",
             Some(diskwise_core::dupes::Shared::HardLink) => "  (hard link)",
             Some(diskwise_core::dupes::Shared::Clone) => "  (partly shared)",
             None => "",
@@ -735,6 +736,11 @@ fn draw_dupe_details(f: &mut Frame, app: &App, area: Rect) {
         Some(a @ DupeAction::Nothing) => a.explain().to_string(),
         Some(a) => format!("{} space to change.", a.explain()),
     };
+    let explain = match (&sel.reference, app.copy_sel) {
+        (Some(r), i) if i > 0 => format!("{r} {explain}"),
+        _ => explain,
+    };
+
     lines.push(Line::from(Span::styled(format!("  {explain}"), muted())));
     f.render_widget(Paragraph::new(lines).block(block), area);
 }

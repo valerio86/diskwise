@@ -65,6 +65,9 @@ pub struct Step {
     pub bytes: u64,
     /// The copy is in a synced folder (trashing it removes it everywhere).
     pub synced: bool,
+    /// Why something may refer to the copy by its path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
 }
 
 /// What carrying out a group's chosen actions would do.
@@ -87,6 +90,14 @@ impl GroupPlan {
             parts.push(
                 "A copy in a synced folder will be removed on every synced device too.".to_string(),
             );
+        }
+        for s in self.steps.iter().filter(|s| s.how == How::Trash) {
+            if let Some(r) = &s.reference {
+                parts.push(format!(
+                    "{}: {r} Store once would keep that path working.",
+                    s.target.copy
+                ));
+            }
         }
         if self.undecided > 0 {
             parts.push(format!(
@@ -132,6 +143,7 @@ pub fn plan(copies: &[super::Copy], folder: bool) -> GroupPlan {
             how,
             bytes: c.frees,
             synced: c.synced,
+            reference: c.reference.clone(),
         });
     }
     out

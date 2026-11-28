@@ -36,6 +36,7 @@ pub const DEFAULT_MIN_SIZE: u64 = 1 << 20;
 pub mod act;
 mod folders;
 pub mod prefs;
+mod refs;
 pub use folders::FolderGroup;
 pub use prefs::Prefs;
 
@@ -60,6 +61,15 @@ pub(crate) struct Ctx<'a> {
     pub prefs: &'a Prefs,
     pub home_base: &'a str,
     pub synced: &'a [String],
+    /// Looks for references when copies are first built (not on a keeper swap,
+    /// which keeps what was found).
+    pub refs: Option<(&'a refs::RefIndex, &'a Protection)>,
+}
+
+impl Ctx<'_> {
+    pub(crate) fn reference(&self, path: &str) -> Option<String> {
+        self.refs.and_then(|(r, p)| r.reason(path, p))
+    }
 }
 
 /// Folders whose files belong to an app or tool, wherever they appear. Deleting
@@ -101,6 +111,7 @@ const OWNED_EXTENSIONS: &[&str] = &[
     "logicx",
     "band",
     "lrdata",
+    "lrcat-data",
     "lrlibrary",
     "aplibrary",
     "xcodeproj",
@@ -189,6 +200,11 @@ pub struct Copy {
     pub dev: u64,
     #[serde(default)]
     pub can_clone: bool,
+    /// Why something may refer to this copy by its path (a link to it, a
+    /// catalog or project above it). Such a copy is never preselected for the
+    /// Trash: "store once" keeps the path working.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
 }
 
 /// What diskwise suggests for an extra copy.
@@ -416,10 +432,12 @@ pub fn find(
         cached.save(path);
     }
 
+    let ref_index = refs::RefIndex::new(snap, &protection);
     let ctx = Ctx {
         prefs,
         home_base: snap.platform().home_base,
         synced: &snap.synced_roots,
+        refs: Some((&ref_index, &protection)),
     };
     let (folders, kept_folders) = folders::find(snap, &by_hash, &ctx, &protection);
     report.folders = folders;
@@ -517,6 +535,7 @@ fn build_group(
                 synced: false,
                 dev: l.file.dev,
                 can_clone: l.can_clone,
+                reference: None,
             };
             (copy, l.file.dev, l.can_clone)
         })
@@ -580,6 +599,9 @@ fn rank(
             .then_with(|| keep_order(&a.0, &b.0, prefer))
     });
     let mut copies: Vec<Copy> = copies.into_iter().map(|(c, _, _)| c).collect();
+    for c in &mut copies {
+        c.reference = ctx.reference(&c.path);
+    }
     assign_actions(&mut copies, ctx);
     copies
 }
@@ -608,11 +630,13 @@ fn assign_actions(copies: &mut [Copy], ctx: &Ctx) {
         } else if c.synced {
             // Deleting or replacing it would reach every synced device.
             Action::Review
-        } else if is_named_copy(&keeper_path, &c.path)
-            || (in_downloads(&c.path, home_base) && !keeper_in_downloads)
+        } else if (is_named_copy(&keeper_path, &c.path)
+            || (in_downloads(&c.path, home_base) && !keeper_in_downloads))
+            && c.reference.is_none()
         {
             // A second copy next to the original, or a download that was
-            // since filed somewhere else (apps rarely use files in Downloads).
+            // since filed somewhere else (apps rarely use files in Downloads),
+            // unless something may refer to it.
             Action::Trash
         } else if *dev == keeper_dev && *can_clone {
             Action::StoreOnce
@@ -630,6 +654,7 @@ pub fn set_keeper(copies: &mut [Copy], index: usize, prefs: &Prefs, snap: &Snaps
         prefs,
         home_base: snap.platform().home_base,
         synced: &snap.synced_roots,
+        refs: None,
     };
     assign_actions(copies, &ctx);
     reclaimable(copies)
@@ -1348,6 +1373,43 @@ mod tests {
     }
 
     #[test]
+    fn copies_something_refers_to_are_not_preselected_for_trash() {
+        let d = dir("refs");
+        let a = content(17, 2 << 20);
+        // A Lightroom folder: "a (1).jpg" would be a stray, but the catalog
+        // may refer to it.
+        write(&d.join("Pictures/LR/Catalog.lrcat"), b"catalog");
+        write(&d.join("Pictures/LR/2024/a.jpg"), &a);
+        write(&d.join("Pictures/LR/2024/a (1).jpg"), &a);
+        let snap = scan(&d);
+        let r = find(&snap, None, None, &Prefs::default());
+        let g = &r.groups[0];
+        let extra = g
+            .copies
+            .iter()
+            .find(|c| c.path.ends_with("a (1).jpg"))
+            .unwrap();
+        assert!(
+            extra
+                .reference
+                .as_deref()
+                .unwrap()
+                .contains("Lightroom catalog")
+        );
+        assert_ne!(extra.action, Some(Action::Trash));
+        // If the user picks Trash anyway, the confirmation says why not to.
+        let mut copies = g.copies.clone();
+        let i = copies
+            .iter()
+            .position(|c| c.path.ends_with("a (1).jpg"))
+            .unwrap();
+        copies[i].action = Some(Action::Trash);
+        let plan = act::plan(&copies, false);
+        assert!(plan.warning().unwrap().contains("Lightroom catalog"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn sync_markers() {
         assert!(is_sync_marker(".dropbox"));
         assert!(is_sync_marker(".stfolder"));
@@ -1497,6 +1559,7 @@ mod tests {
                 prefs: &Prefs::default(),
                 home_base: "/Users",
                 synced: &[],
+                refs: None,
             },
             &|_| false,
         );
@@ -1522,6 +1585,7 @@ mod tests {
                 prefs: &Prefs::default(),
                 home_base: "/Users",
                 synced: &[],
+                refs: None,
             },
             &|_| false,
         );
@@ -1559,6 +1623,7 @@ mod tests {
                 prefs: &Prefs::default(),
                 home_base: "/Users",
                 synced: &[],
+                refs: None,
             },
             &|_| false,
         );

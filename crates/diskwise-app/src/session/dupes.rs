@@ -48,6 +48,8 @@ pub struct CopyView {
     /// What the user can switch this copy to.
     pub choices: Vec<Choice>,
     pub synced: bool,
+    /// Why something may refer to this copy by its path.
+    pub reference: Option<String>,
     /// "hard_link" or "clone" when it shares storage.
     pub shared: Option<&'static str>,
 }
@@ -478,6 +480,7 @@ fn group_view(g: &GroupState) -> GroupView {
                             .collect()
                     },
                     synced: c.synced,
+                    reference: c.reference.clone(),
                     shared: c.shared.map(|s| match s {
                         Shared::HardLink => "hard_link",
                         Shared::Clone => "clone",

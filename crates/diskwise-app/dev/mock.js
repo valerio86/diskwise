@@ -46,7 +46,7 @@
       const steps = g.copies
         .slice(1)
         .filter((c) => c.action === "trash" || c.action === "store_once")
-        .map((c) => ({ target: { keeper: g.copies[0].path, copy: c.path, folder: g.folder }, how: c.action, bytes: c.frees, synced: c.synced }));
+        .map((c) => ({ target: { keeper: g.copies[0].path, copy: c.path, folder: g.folder }, how: c.action, bytes: c.frees, synced: c.synced, reference: c.reference ?? null }));
       return { type: "confirm", keeper: g.copies[0].path, steps, total: steps.reduce((a, s) => a + s.bytes, 0), warning: null };
     },
     dupe_apply: () => ({ moved: 0, bytes: 0, failures: [], message: "Preview: nothing was changed." }),

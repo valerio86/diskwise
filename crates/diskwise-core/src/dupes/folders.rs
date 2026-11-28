@@ -165,6 +165,7 @@ pub(super) fn find(
                     synced: false,
                     dev: meta.dev(),
                     can_clone: crate::platform::can_clone(&real),
+                    reference: None,
                 };
                 Some((copy, meta.dev(), crate::platform::can_clone(&real)))
             })
