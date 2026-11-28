@@ -6,12 +6,12 @@
 //!   catalog, a Premiere project, a LaTeX document…) sits in a folder above it.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 
 use super::inside;
 use crate::actions::Protection;
-use crate::model::{Node, NodeKind, Snapshot};
+use crate::model::Snapshot;
 
 /// File extensions of things that refer to other files by path, what to call
 /// them, and how many folders up from a copy they count (1 = the copy's own
@@ -35,8 +35,8 @@ const PROJECTS: &[(&str, &str, usize)] = &[
 type Project = (String, &'static str, usize);
 
 pub(crate) struct RefIndex {
-    /// (where the link is, what it points at), display paths.
-    links: Vec<(String, String)>,
+    /// Resolved link target → where one such link is (display paths).
+    targets: BTreeMap<String, String>,
     /// Folder → the project file found directly in it, if any.
     seen: RefCell<HashMap<String, Option<Project>>>,
     snap_root: String,
@@ -45,27 +45,20 @@ pub(crate) struct RefIndex {
 
 impl RefIndex {
     pub(crate) fn new(snap: &Snapshot, protection: &Protection) -> Self {
-        let mut links = Vec::new();
         let root = snap.display_root();
-        collect_links(&snap.tree, &root, snap, &mut links);
-        // Not signs of anything referring to a particular copy:
-        // - links inside a home's Library: apps' plumbing (sandbox containers
-        //   link to ~/Downloads, ~/Pictures… wholesale);
-        // - links to a home folder or one of its top-level folders.
-        let parent_is_home = |p: &Path| {
-            p.parent()
-                .and_then(|x| x.to_str())
-                .is_some_and(|x| protection.is_home(x))
-        };
-        links.retain(|(link, target)| {
-            let in_library = Path::new(link)
-                .ancestors()
-                .any(|a| a.file_name().is_some_and(|n| n == "Library") && parent_is_home(a));
-            let broad = protection.is_home(target) || parent_is_home(Path::new(target));
-            !in_library && !broad
-        });
+        let mut targets = BTreeMap::new();
+        for l in &snap.links {
+            let dir = Path::new(&l.path)
+                .parent()
+                .and_then(|p| p.to_str())
+                .unwrap_or("/");
+            let target = resolve(dir, &l.target, snap);
+            if !says_nothing(&l.path, &target, &root, protection) {
+                targets.entry(target).or_insert_with(|| l.path.clone());
+            }
+        }
         RefIndex {
-            links,
+            targets,
             seen: RefCell::new(HashMap::new()),
             snap_root: root,
             real_root: snap.root.clone(),
@@ -74,33 +67,41 @@ impl RefIndex {
 
     /// Why something may refer to `path` (a copy about to be acted on), if anything.
     pub(crate) fn reason(&self, path: &str, protection: &Protection) -> Option<String> {
-        for (link, target) in &self.links {
-            if target == path || inside(path, target) || inside(target, path) {
-                return Some(format!("A link at {link} points here."));
-            }
+        // A link to the copy, to a folder it's in, or to something inside it.
+        let around = std::iter::once(path)
+            .chain(
+                Path::new(path)
+                    .ancestors()
+                    .skip(1)
+                    .filter_map(|a| a.to_str()),
+            )
+            .find_map(|p| self.targets.get(p));
+        let into = self
+            .targets
+            .range(format!("{path}/")..)
+            .next()
+            .filter(|(t, _)| inside(t, path))
+            .map(|(_, l)| l);
+        if let Some(link) = around.or(into) {
+            return Some(format!("A link at {link} points here."));
         }
         let mut dir = Path::new(path).parent();
         let mut level = 1;
         while let Some(d) = dir.and_then(|d| d.to_str()) {
-            if d == self.snap_root || protection.is_home(d) || !inside(d, &self.snap_root) {
+            let in_scan = d == self.snap_root || inside(d, &self.snap_root);
+            if !in_scan || protection.is_home(d) {
                 break;
             }
-            // Loose files in ~/Downloads or ~/Desktop don't anchor their
-            // neighbours (a project unzipped into its own folder there does).
-            let dumping_ground = matches!(
-                Path::new(d).file_name().and_then(|n| n.to_str()),
-                Some("Downloads" | "Desktop")
-            ) && Path::new(d)
-                .parent()
-                .and_then(|p| p.to_str())
-                .is_some_and(|p| protection.is_home(p));
-            if !dumping_ground
+            if !dumping_ground(d, protection)
                 && let Some((file, what, reach)) = self.project_in(d)
                 && level <= reach
             {
                 return Some(format!(
                     "A {what} ({file}) in {d} may refer to this copy by its path."
                 ));
+            }
+            if d == self.snap_root {
+                break;
             }
             dir = Path::new(d).parent();
             level += 1;
@@ -135,24 +136,42 @@ impl RefIndex {
     }
 }
 
-fn collect_links(node: &Node, path: &str, snap: &Snapshot, out: &mut Vec<(String, String)>) {
-    for c in &node.children {
-        if c.kind == NodeKind::Rest {
-            continue;
-        }
-        let child = if path.ends_with('/') {
-            format!("{path}{}", c.name)
-        } else {
-            format!("{path}/{}", c.name)
-        };
-        if c.kind == NodeKind::Link {
-            if let Some(t) = &c.target {
-                out.push((child.clone(), resolve(path, t, snap)));
-            }
-        } else if !c.children.is_empty() {
-            collect_links(c, &child, snap, out);
-        }
-    }
+/// Links that say nothing about any particular copy:
+/// - inside a home's Library (apps' plumbing: sandbox containers link to
+///   ~/Downloads, ~/Pictures… wholesale);
+/// - to something broad: `/`, a volume root, the folder of home folders, a
+///   home or one of its top-level folders, or the scan root or anything above
+///   it (a Wine prefix links `z:` to `/`).
+fn says_nothing(link: &str, target: &str, root: &str, protection: &Protection) -> bool {
+    let parent_is_home = |p: &Path| {
+        p.parent()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| protection.is_home(x))
+    };
+    let in_library = Path::new(link)
+        .ancestors()
+        .any(|a| a.file_name().is_some_and(|n| n == "Library") && parent_is_home(a));
+    let depth = target.split('/').filter(|c| !c.is_empty()).count();
+    let broad = depth <= 1
+        || (target.starts_with("/Volumes/") && depth <= 2)
+        || protection.contains_homes(target)
+        || protection.is_home(target)
+        || parent_is_home(Path::new(target))
+        || target == root
+        || inside(root, target);
+    in_library || broad
+}
+
+/// Loose files directly in ~/Downloads or ~/Desktop don't anchor their
+/// neighbours (a project unzipped into its own folder there does).
+fn dumping_ground(dir: &str, protection: &Protection) -> bool {
+    matches!(
+        Path::new(dir).file_name().and_then(|n| n.to_str()),
+        Some("Downloads" | "Desktop")
+    ) && Path::new(dir)
+        .parent()
+        .and_then(|p| p.to_str())
+        .is_some_and(|p| protection.is_home(p))
 }
 
 /// Where a link in folder `dir` (display path) pointing at `target` leads, as a
@@ -182,7 +201,7 @@ mod tests {
     use crate::platform::CURRENT;
 
     #[test]
-    fn links_are_resolved() {
+    fn links_and_projects() {
         let d = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-tmp")
             .join(format!("refs-{}", std::process::id()));
@@ -190,30 +209,40 @@ mod tests {
         std::fs::create_dir_all(d.join("site/web")).unwrap();
         std::fs::create_dir_all(d.join("media")).unwrap();
         std::fs::create_dir_all(d.join("Pictures/2024")).unwrap();
+        std::fs::create_dir_all(d.join("wine/dosdevices")).unwrap();
         std::fs::write(d.join("media/a.mp4"), b"x").unwrap();
         std::fs::write(d.join("Pictures/Catalog.lrcat"), b"x").unwrap();
         std::fs::write(d.join("Pictures/2024/b.jpg"), b"x").unwrap();
+        // A small folder: folded into "(smaller items)" with default settings,
+        // but its link is still seen.
         std::os::unix::fs::symlink("../../media", d.join("site/web/media")).unwrap();
+        // Says nothing about any copy.
+        std::os::unix::fs::symlink("/", d.join("wine/dosdevices/z:")).unwrap();
         let d = std::fs::canonicalize(&d).unwrap();
-        let opts = crate::ScanOptions {
-            min_node_size: 0,
-            ..Default::default()
-        };
-        let snap = crate::snapshot(&d, opts, false).unwrap();
-        let p = crate::actions::Protection::for_platform(CURRENT);
+        let snap = crate::snapshot(&d, crate::ScanOptions::default(), false).unwrap();
+        let p = Protection::for_platform(CURRENT);
         let refs = RefIndex::new(&snap, &p);
         let at = |s: &str| d.join(s).display().to_string();
         let why = refs.reason(&at("media/a.mp4"), &p).unwrap();
         assert!(why.contains("site/web/media"), "{why}");
         let why = refs.reason(&at("Pictures/2024/b.jpg"), &p).unwrap();
         assert!(why.contains("Lightroom catalog"), "{why}");
-        assert!(refs.reason(&at("site/other.txt"), &p).is_none());
+        assert!(
+            refs.reason(&at("site/other.txt"), &p).is_none(),
+            "the link to / says nothing"
+        );
         // LaTeX only counts close by.
         std::fs::create_dir_all(d.join("Docs/a/b/c")).unwrap();
         std::fs::write(d.join("Docs/paper.tex"), b"x").unwrap();
         let refs = RefIndex::new(&snap, &p);
         assert!(refs.reason(&at("Docs/fig.png"), &p).is_some());
         assert!(refs.reason(&at("Docs/a/b/c/lib.so"), &p).is_none());
+
+        // A catalog right in the scanned folder counts too.
+        let pics =
+            crate::snapshot(&d.join("Pictures"), crate::ScanOptions::default(), false).unwrap();
+        let refs = RefIndex::new(&pics, &p);
+        assert!(refs.reason(&at("Pictures/2024/b.jpg"), &p).is_some());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

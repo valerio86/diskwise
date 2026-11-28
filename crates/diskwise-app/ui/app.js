@@ -712,6 +712,9 @@ function renderSelected() {
 // Each extra copy has a chosen action the user can change; "Do it" carries
 // out a group's choices after a confirmation, each step checked again first.
 
+/** A "mostly the same" pair is named by its two folders (positions change on re-checks). */
+const nearId = (n) => `near:${n.a}\u0000${n.b}`;
+
 const baseName = (path) => path.replace(/\/$/, "").split("/").pop() || path;
 
 async function refreshDupes() {
@@ -721,7 +724,7 @@ async function refreshDupes() {
     return;
   }
   const groups = state.dupes.groups;
-  const nearOk = state.dupe?.startsWith?.("near:") && Number(state.dupe.slice(5)) < (state.dupes.near?.length ?? 0);
+  const nearOk = (state.dupes.near ?? []).some((n) => nearId(n) === state.dupe);
   if (!nearOk && !groups.some((g) => g.id === state.dupe)) state.dupe = groups[0]?.id ?? null;
   renderDupes();
 }
@@ -789,10 +792,10 @@ function renderDupes(progress) {
     );
   const section = (title, gs) => (gs.length ? h("section", { class: "sg-group" }, h("h2", {}, title), gs.map(row)) : null);
   const near = d?.near ?? [];
-  const nearRow = (n, i) =>
+  const nearRow = (n) =>
     h(
       "button",
-      { type: "button", class: "sg-row", "data-id": `near:${i}`, title: `${n.a}\n${n.b}`, "aria-current": state.dupe === `near:${i}` ? "true" : null, onclick: () => showDupe(`near:${i}`) },
+      { type: "button", class: "sg-row", "data-id": nearId(n), title: `${n.a}\n${n.b}`, "aria-current": state.dupe === nearId(n) ? "true" : null, onclick: () => showDupe(nearId(n)) },
       h("span", { class: "sg-title" }, baseName(n.b), " ", h("span", { class: "dp-sub" }, n.contained ? "· partial copy" : `· ${Math.floor(n.permille / 10)}% the same`)),
       h("span", { class: "sg-size" }, bytes(n.same_bytes)),
       h("span", { class: "sg-explains" }, "Differ · information only"),
@@ -851,10 +854,8 @@ function renderNearDetail(n) {
 
 function renderDupeDetail() {
   const pane = $("dp-detail");
-  if (state.dupe?.startsWith?.("near:")) {
-    const n = state.dupes?.near?.[Number(state.dupe.slice(5))];
-    if (n) return renderNearDetail(n);
-  }
+  const n = (state.dupes?.near ?? []).find((x) => nearId(x) === state.dupe);
+  if (n) return renderNearDetail(n);
   const g = dupeGroup(state.dupe);
   if (!g) {
     fill(pane, state.dupes?.status === "ready" ? h("p", { class: "empty" }, "Nothing selected.") : null);
@@ -877,7 +878,9 @@ function renderDupeDetail() {
         { class: "dp-copy-body" },
         h("p", { class: "dp-explain" }, c.explain),
         c.synced && i > 0 ? h("p", { class: "dp-note" }, "In a synced folder: deleting it removes it on every synced device too.") : null,
-        c.reference && i > 0 ? h("p", { class: "dp-note" }, `${c.reference} Store once keeps that path working.`) : null,
+        c.reference && i > 0
+          ? h("p", { class: "dp-note" }, `${c.reference} ${c.choices.some((ch) => ch.action === "store_once") ? "Store once keeps that path working." : "Keeping it is safer."}`)
+          : null,
         h(
           "div",
           { class: "dp-controls" },

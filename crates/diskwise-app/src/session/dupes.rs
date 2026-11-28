@@ -310,8 +310,14 @@ impl Session {
         if let Some(problem) = &self.prefs_problem {
             return Err(problem.clone());
         }
-        self.prefs.forget(key);
-        self.save_prefs()?;
+        // Only takes effect once it's saved, so memory and file never disagree.
+        let mut next = self.prefs.clone();
+        if next.forget(key) {
+            if let Some(path) = &self.prefs_path {
+                next.save(path).map_err(|e| format!("Couldn't save: {e}"))?;
+            }
+            self.prefs = next;
+        }
         Ok(self.prefs.remembered())
     }
 

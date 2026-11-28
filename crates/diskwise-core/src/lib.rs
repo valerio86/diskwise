@@ -36,6 +36,7 @@ pub fn snapshot(root: &Path, opts: ScanOptions, with_system: bool) -> std::io::R
         skipped_mounts,
         large_files,
         synced_roots,
+        links,
     } = scan::scan(root, opts)?;
     let system = with_system.then(|| system::probe(&root.display().to_string()));
     // Folders synced in ways the walk can't see (iCloud Desktop & Documents).
@@ -43,8 +44,12 @@ pub fn snapshot(root: &Path, opts: ScanOptions, with_system: bool) -> std::io::R
     let display_root = platform::CURRENT.display_path(&root.display().to_string());
     for folder in platform::synced_folders() {
         let d = folder.display().to_string();
-        let under =
-            display_root == "/" || d == display_root || d.starts_with(&format!("{display_root}/"));
+        // At or below the scan root, or the root is inside it (scanning
+        // ~/Documents/Projects with ~/Documents synced).
+        let under = display_root == "/"
+            || d == display_root
+            || d.starts_with(&format!("{display_root}/"))
+            || display_root.starts_with(&format!("{d}/"));
         if under && !synced_roots.contains(&d) {
             synced_roots.push(d);
         }
@@ -71,6 +76,7 @@ pub fn snapshot(root: &Path, opts: ScanOptions, with_system: bool) -> std::io::R
         system,
         large_files,
         synced_roots,
+        links,
     })
 }
 

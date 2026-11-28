@@ -127,6 +127,8 @@ pub struct App {
     /// None in tests, and when the saved file couldn't be read (so it's never
     /// overwritten).
     prefs_path: Option<std::path::PathBuf>,
+    /// The saved choices exist but couldn't be read (so they're never changed).
+    prefs_unreadable: bool,
     dupe_cache: Option<std::path::PathBuf>,
     /// Keepers and actions chosen this session, re-applied after each check.
     choices: diskwise_core::dupes::Choices,
@@ -167,6 +169,7 @@ impl App {
             copy_sel: 0,
             prefs: Default::default(),
             prefs_path: None,
+            prefs_unreadable: false,
             dupe_cache: dupes::cache_location(),
             choices: Default::default(),
         };
@@ -176,7 +179,10 @@ impl App {
                     app.prefs = p;
                     app.prefs_path = Some(path);
                 }
-                Err(e) => app.status = Some(e),
+                Err(e) => {
+                    app.status = Some(e);
+                    app.prefs_unreadable = true;
+                }
             }
         }
         // The scanner sorts "(smaller items)" by size like everything else; here it
@@ -875,6 +881,7 @@ mod test_support {
             system: None,
             large_files: vec![],
             synced_roots: vec![],
+            links: vec![],
         };
         let findings = vec![
             finding(

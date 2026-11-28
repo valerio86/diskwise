@@ -13,7 +13,7 @@ how to use it; this file covers how to work on it and what's next.
 | — | Linux support (CI on Ubuntu + macOS) | done |
 | 3a | Terminal UI `diskwise tui` | done |
 | 3b | Desktop app (Tauri 2), `crates/diskwise-app` | first version done |
-| 4 | Duplicates, older versions, growth ("correlation" findings) | **in progress**: duplicates done in core, CLI, TUI and desktop (4.1, 4.2); 4.3 next |
+| 4 | Duplicates, older versions, growth ("correlation" findings) | **in progress**: duplicates done (4.1, 4.2, open points); 4.3 next |
 | 5 | Optional local LLM to explain unrecognised folders | planned below |
 
 Four code reviews have been done and every finding fixed (commits 1ad8f48,
@@ -244,19 +244,36 @@ What's built (decisions in brackets were the user's):
 - Count only what was freed (`Done::freed_anything`); a folder's store once
   that stops partway reports `Done::stopped` and is still recorded.
 
+Open points, done 2026-11-28:
+- **Real Trash and clones exercised**: `cargo test -p diskwise-core
+  real_actions -- --ignored` uses the real Trash (NSFileManager) and a real
+  clone on throwaway files (leaves two `diskwise-test-…` items in the Trash;
+  ~/.Trash can't be listed without Full Disk Access, so it checks they're
+  gone). A hands-on click-through of both UIs by the user is still worth it.
+- **Remembered choices with undo**: `Prefs::remembered()`/`forget()`; TUI
+  `m` (x forgets), desktop "N remembered choices…" in the totals.
+- **References** (`dupes/refs.rs`): a copy is flagged if a link in the scan
+  points at it (or around/into it), or a catalog/project file that refers to
+  files by path sits close above it (Lightroom/Capture One 4 folders up;
+  Premiere, After Effects, FCP, Resolve, Kdenlive, InDesign 3; Blender,
+  LaTeX, Xcode 2). Ignored: links inside a home's Library (app containers
+  link to ~/Downloads wholesale: the first version flagged every Downloads
+  copy because of that), links to a home or its top-level folders, loose
+  files directly in ~/Downloads or ~/Desktop. Flagged copies are preselected
+  Store once (or your call), never Trash; the reason shows everywhere.
+- **iCloud Desktop & Documents**: synced if Finder's FXICloudDriveDesktop /
+  FXICloudDriveDocuments is 1, the folder links into ~/Library/Mobile
+  Documents, or the folder itself has `com.apple.icloud.desktop` (the copies
+  inside iCloud Drive keep that marker after it's turned off: ignored).
+- **Mostly the same / partial copies** (`NearFolders`, `Report::near_folders`):
+  pairs that failed the exact check, estimated from known duplicate files,
+  then compared by content (moves/renames count as same; VCS internals
+  ignored). 90%+ the same, or one fully contained in the other. Each folder
+  in one pair, reported at the top. Information only in every UI.
+
 Still open:
-- **Hands-on**: neither UI's Trash or Store once has been used on real files
-  by hand (tests use real files under target/test-tmp with a stand-in Trash;
-  store once is tested on real APFS). Try once on disposable copies.
-- **Undo for "keep as is" / intentional folders** exists only by editing
-  `duplicates.json` (the status line / toast says where). A small list of
-  remembered choices in each UI would be better.
-- **References to a trashed copy**: planned cheap warnings not built yet
-  (a symlink in the scan pointing at the copy; a Lightroom catalog nearby).
-- **iCloud "Desktop & Documents"** sync isn't detected (~/Desktop and
-  ~/Documents would then be synced folders). Find a reliable marker.
-- **Near-duplicate folders** ("a copy that drifted", e.g. New FLC): report
-  as Review with what differs.
+- A hands-on click-through of the TUI and desktop Duplicates (Trash, store
+  once, keep this one instead, intentional, forget).
 
 ### 4.3 later: older versions, growth
 

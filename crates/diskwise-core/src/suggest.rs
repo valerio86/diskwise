@@ -390,6 +390,7 @@ mod tests {
             skipped_mounts: vec![],
             large_files: vec![],
             synced_roots: vec![],
+            links: vec![],
             system: Some(SystemInfo {
                 container: Some(ContainerInfo {
                     reference: "disk3".into(),

@@ -68,6 +68,9 @@ pub struct Step {
     /// Why something may refer to the copy by its path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    /// Whether "store once" would be possible instead (same volume, clones).
+    #[serde(default)]
+    pub can_store_once: bool,
 }
 
 /// What carrying out a group's chosen actions would do.
@@ -94,8 +97,13 @@ impl GroupPlan {
         for s in self.steps.iter().filter(|s| s.how == How::Trash) {
             if let Some(r) = &s.reference {
                 parts.push(format!(
-                    "{}: {r} Store once would keep that path working.",
-                    s.target.copy
+                    "{}: {r} {}",
+                    s.target.copy,
+                    if s.can_store_once {
+                        "Store once would keep that path working."
+                    } else {
+                        "Keeping it would be safer."
+                    }
                 ));
             }
         }
@@ -144,6 +152,7 @@ pub fn plan(copies: &[super::Copy], folder: bool) -> GroupPlan {
             bytes: c.frees,
             synced: c.synced,
             reference: c.reference.clone(),
+            can_store_once: super::can_store_once(&copies[0], c),
         });
     }
     out

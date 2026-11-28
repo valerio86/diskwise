@@ -95,6 +95,7 @@ impl App {
     pub fn set_dupes(&mut self, r: dupes::Report) {
         // Keep the selection on the same group if it's still there.
         let selected = self.selected_group().map(|g| g.id.clone());
+        let selected_near = self.selected_near().map(|n| (n.a.clone(), n.b.clone()));
         let mut groups: Vec<DupeGroup> = r
             .folders
             .into_iter()
@@ -131,6 +132,12 @@ impl App {
             .min(self.dupe_groups.len().saturating_sub(1));
         self.copy_sel = 0;
         self.dupe_near = r.near_folders;
+        // A selected "mostly the same" pair stays selected (by its folders).
+        if let Some((a, b)) = selected_near
+            && let Some(i) = self.dupe_near.iter().position(|n| n.a == a && n.b == b)
+        {
+            self.dupe_sel = self.dupe_groups.len() + i;
+        }
     }
 
     pub fn selected_group(&self) -> Option<&DupeGroup> {
@@ -309,15 +316,24 @@ impl App {
 
     /// Forget one remembered choice, then check duplicates again.
     pub fn forget_remembered(&mut self, key: &str) {
-        if self.prefs_path.is_none() && !cfg!(test) {
+        if self.prefs_unreadable {
             self.status =
                 Some("Your saved choices couldn't be read, so they can't be changed here.".into());
             return;
         }
-        if self.prefs.forget(key) {
-            self.save_prefs();
-            self.start_dupes();
+        // Only takes effect once it's saved, so memory and file never disagree.
+        let mut next = self.prefs.clone();
+        if !next.forget(key) {
+            return;
         }
+        if let Some(path) = &self.prefs_path
+            && let Err(e) = next.save(path)
+        {
+            self.status = Some(format!("Couldn't save: {e}"));
+            return;
+        }
+        self.prefs = next;
+        self.start_dupes();
         let items = self.prefs.remembered();
         if !items.is_empty() {
             self.modal = Some(Modal::Remembered { items, selected: 0 });

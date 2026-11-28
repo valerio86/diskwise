@@ -46,7 +46,7 @@
       const steps = g.copies
         .slice(1)
         .filter((c) => c.action === "trash" || c.action === "store_once")
-        .map((c) => ({ target: { keeper: g.copies[0].path, copy: c.path, folder: g.folder }, how: c.action, bytes: c.frees, synced: c.synced, reference: c.reference ?? null }));
+        .map((c) => ({ target: { keeper: g.copies[0].path, copy: c.path, folder: g.folder }, how: c.action, bytes: c.frees, synced: c.synced, reference: c.reference ?? null, can_store_once: true }));
       return { type: "confirm", keeper: g.copies[0].path, steps, total: steps.reduce((a, s) => a + s.bytes, 0), warning: null };
     },
     dupe_apply: () => ({ moved: 0, bytes: 0, failures: [], message: "Preview: nothing was changed." }),
@@ -95,7 +95,7 @@
       }
       if (q.get("near")) {
         await refreshDupes();
-        showDupe(`near:${q.get("near")}`);
+        showDupe(nearId(F.dupes.near[Number(q.get("near"))]));
       }
       const g = dupeGroup(state.dupe);
       if (q.get("dupeplan") && g) showDupePlan(g.id, await invoke("dupe_plan", { id: g.id }));

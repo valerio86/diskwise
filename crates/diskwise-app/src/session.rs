@@ -718,6 +718,7 @@ mod tests {
             system: None,
             large_files: vec![],
             synced_roots: vec![],
+            links: vec![],
         };
         // A snapshot from another OS: fine for viewing, never live.
         Session::new(
@@ -802,6 +803,7 @@ mod tests {
             system: None,
             large_files: vec![],
             synced_roots: vec![],
+            links: vec![],
         };
         let rules = format!(
             r#"

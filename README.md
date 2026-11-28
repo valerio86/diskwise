@@ -197,7 +197,13 @@ deletes nothing.
   group's choices. Every step is checked again first: the copy must be
   unchanged and still identical to the kept one.
 - Your choices are saved in `~/Library/Application Support/diskwise/duplicates.json`
-  (`~/.config/diskwise/` on Linux).
+  (`~/.config/diskwise/` on Linux), and can be listed and undone in both UIs.
+- A copy that something may refer to by its path (a link to it, a Lightroom
+  catalog or LaTeX document close above it, …) is never preselected for the
+  Trash: Store once keeps the path working.
+- Folders that are **mostly the same**, or where one is a **partial copy** of
+  the other, are listed with what's only on each side. They differ, so
+  nothing is suggested for them.
 
 ### Rules
 

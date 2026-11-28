@@ -97,6 +97,18 @@ pub struct Snapshot {
     /// everywhere, so duplicates inside are never preselected for action.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub synced_roots: Vec<String>,
+    /// Symbolic links in people's own folders (where duplicates are looked
+    /// for), recorded before small items are folded away: a link to a copy
+    /// means something refers to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<LinkInfo>,
+}
+
+/// A symbolic link: where it is (display path) and what it says (as written).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkInfo {
+    pub path: String,
+    pub target: String,
 }
 
 /// One file the scan noted as a possible duplicate (see `Snapshot::large_files`).

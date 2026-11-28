@@ -446,6 +446,7 @@ pub fn find(
     report.folders = found.groups;
     report.kept_folders = found.kept;
     report.near_folders = found.near;
+    report.read_bytes += found.near_read;
     // Files inside an extra folder copy are covered by that folder, and files
     // inside a kept folder are kept (so the two never contradict each other).
     let kept: Vec<&str> = report

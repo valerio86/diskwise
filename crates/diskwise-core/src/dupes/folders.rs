@@ -67,6 +67,8 @@ pub(super) struct Found {
     pub groups: Vec<FolderGroup>,
     pub kept: Vec<FolderGroup>,
     pub near: Vec<NearFolders>,
+    /// Bytes read to compare "mostly the same" folders.
+    pub near_read: u64,
 }
 
 /// At least this share of bytes must match (per thousand).
@@ -75,6 +77,29 @@ const NEAR_PERMILLE: u32 = 900;
 const NEAR_MIN_SIZE: u64 = 10 << 20;
 /// Don't hash more than this per pair to compare them.
 const NEAR_MAX_HASH: u64 = 4 << 30;
+/// Don't hash more than this in all comparisons of one run together.
+const NEAR_TOTAL_HASH: u64 = 8 << 30;
+
+/// Hashes worked out while comparing near pairs, shared across pairs (folders
+/// nest, so the same files come up again), with what's left of the budget.
+struct NearHashes {
+    hashes: HashMap<PathBuf, Option<String>>,
+    budget: u64,
+    read: u64,
+}
+
+impl NearHashes {
+    fn get(&mut self, path: &Path, size: u64) -> Option<String> {
+        if let Some(h) = self.hashes.get(path) {
+            return h.clone();
+        }
+        let h = full_hash(path).ok();
+        self.read += size;
+        self.budget = self.budget.saturating_sub(size);
+        self.hashes.insert(path.to_path_buf(), h.clone());
+        h
+    }
+}
 /// How many differing files to list per side.
 const NEAR_LIST: usize = 12;
 
@@ -268,11 +293,12 @@ pub(super) fn find(
                 .map(move |l| (l.file.path.as_str(), h.as_str(), l.file.size))
         })
         .collect();
-    let near = find_near(snap, differing, &known, &sizes, &extras);
+    let (near, near_read) = find_near(snap, differing, &known, &sizes, &extras, ctx.prefs);
     Found {
         groups: out,
         kept: kept_out,
         near,
+        near_read,
     }
 }
 
@@ -285,7 +311,8 @@ fn find_near(
     known: &HashMap<&str, &str>,
     dupes: &[(&str, &str, u64)],
     covered: &[String],
-) -> Vec<NearFolders> {
+    prefs: &super::Prefs,
+) -> (Vec<NearFolders>, u64) {
     let under = |p: &str, f: &str| p == f || inside(p, f);
     // A cheap estimate first, from large files already known to be duplicated:
     // bytes under `a` whose contents also sit under `b`.
@@ -330,25 +357,40 @@ fn find_near(
     scored.sort_by(|x, y| x.0.cmp(&y.0).then(y.1.cmp(&x.1)).then(x.2.cmp(&y.2)));
 
     let mut out: Vec<NearFolders> = Vec::new();
+    let mut hashes = NearHashes {
+        hashes: HashMap::new(),
+        budget: NEAR_TOTAL_HASH,
+        read: 0,
+    };
     for (_, _, a, b) in scored {
         let taken = out
             .iter()
             .any(|n| [&n.a, &n.b].iter().any(|f| under(&a, f) || under(&b, f)));
-        if taken {
+        // Folders the user keeps as they are (or marked intentional) aren't news.
+        if taken || prefs.is_kept(&a) || prefs.is_kept(&b) {
             continue;
         }
-        if let Some(n) = compare(snap, &a, &b, known)
+        if hashes.budget == 0 {
+            break;
+        }
+        if let Some(n) = compare(snap, &a, &b, known, &mut hashes)
             && (n.permille >= NEAR_PERMILLE || n.contained)
         {
             out.push(n);
         }
     }
     out.sort_by(|x, y| y.same_bytes.cmp(&x.same_bytes).then(x.a.cmp(&y.a)));
-    out
+    (out, hashes.read)
 }
 
 /// Compare two folders by content, wherever files sit inside them.
-fn compare(snap: &Snapshot, a: &str, b: &str, known: &HashMap<&str, &str>) -> Option<NearFolders> {
+fn compare(
+    snap: &Snapshot,
+    a: &str,
+    b: &str,
+    known: &HashMap<&str, &str>,
+    hashes: &mut NearHashes,
+) -> Option<NearFolders> {
     let wa = walk(Path::new(&snap.real_path(a)))?;
     let wb = walk(Path::new(&snap.real_path(b)))?;
     // Version-control internals differ between any two checkouts: not counted.
@@ -372,10 +414,10 @@ fn compare(snap: &Snapshot, a: &str, b: &str, known: &HashMap<&str, &str>) -> Op
         .filter(|f| sizes_a.contains(&f.1) && sizes_b.contains(&f.1))
         .map(|f| f.1)
         .sum();
-    if to_hash > NEAR_MAX_HASH {
+    if to_hash > NEAR_MAX_HASH || to_hash > hashes.budget {
         return None;
     }
-    let key =
+    let mut key =
         |side: &str, f: &(String, u64, PathBuf), other: &HashSet<u64>| -> Option<(u64, String)> {
             if !other.contains(&f.1) {
                 return None;
@@ -383,12 +425,13 @@ fn compare(snap: &Snapshot, a: &str, b: &str, known: &HashMap<&str, &str>) -> Op
             let display = format!("{side}/{}", f.0);
             let h = match known.get(display.as_str()) {
                 Some(h) => h.to_string(),
-                None => full_hash(&f.2).ok()?,
+                None => hashes.get(&f.2, f.1)?,
             };
             Some((f.1, h))
         };
     let ka: Vec<Option<(u64, String)>> = fa.iter().map(|f| key(a, f, &sizes_b)).collect();
     let kb: Vec<Option<(u64, String)>> = fb.iter().map(|f| key(b, f, &sizes_a)).collect();
+    drop(key);
     let mut count_b: HashMap<&(u64, String), u64> = HashMap::new();
     for k in kb.iter().flatten() {
         *count_b.entry(k).or_default() += 1;

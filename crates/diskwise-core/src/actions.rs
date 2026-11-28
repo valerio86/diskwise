@@ -413,6 +413,7 @@ mod tests {
             system: None,
             large_files: vec![],
             synced_roots: vec![],
+            links: vec![],
         }
     }
 

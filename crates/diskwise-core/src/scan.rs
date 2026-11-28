@@ -9,7 +9,7 @@ use rayon::prelude::*;
 
 use crate::actions::Protection;
 use crate::dupes;
-use crate::model::{ErrorSummary, LargeFile, Node, NodeKind};
+use crate::model::{ErrorSummary, LargeFile, LinkInfo, Node, NodeKind};
 
 const MAX_ERROR_SAMPLES: usize = 50;
 
@@ -55,6 +55,7 @@ struct Ctx {
     protection: Protection,
     large_files: Mutex<Vec<LargeFile>>,
     synced_roots: Mutex<Vec<String>>,
+    links: Mutex<Vec<LinkInfo>>,
 }
 
 /// What one scan found.
@@ -67,6 +68,8 @@ pub struct ScanOutput {
     pub large_files: Vec<LargeFile>,
     /// Folders with a sync service's marker file (see `Snapshot::synced_roots`).
     pub synced_roots: Vec<String>,
+    /// Links in people's own folders (see `Snapshot::links`).
+    pub links: Vec<LinkInfo>,
 }
 
 impl Ctx {
@@ -109,6 +112,7 @@ pub fn scan(root: &Path, opts: ScanOptions) -> std::io::Result<ScanOutput> {
         protection: Protection::for_platform(crate::platform::CURRENT),
         large_files: Mutex::new(Vec::new()),
         synced_roots: Mutex::new(Vec::new()),
+        links: Mutex::new(Vec::new()),
     };
     let display = crate::platform::CURRENT.display_path(&root.display().to_string());
     let collect =
@@ -137,6 +141,7 @@ pub fn scan(root: &Path, opts: ScanOptions) -> std::io::Result<ScanOutput> {
         skipped_mounts,
         large_files,
         synced_roots,
+        links: ctx.links.into_inner().unwrap(),
     })
 }
 
@@ -237,6 +242,15 @@ fn scan_dir(
             link.target = fs::read_link(&child_path)
                 .ok()
                 .map(|t| t.display().to_string());
+            if collect
+                && !lossy
+                && let Some(t) = &link.target
+            {
+                ctx.links.lock().unwrap().push(LinkInfo {
+                    path: join(display, &link.name),
+                    target: t.clone(),
+                });
+            }
             let to_dir = fs::metadata(&child_path).is_ok_and(|m| m.is_dir());
             place(&mut node, &mut rest, link, if to_dir { 0 } else { min });
             continue;
