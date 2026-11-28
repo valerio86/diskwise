@@ -202,8 +202,10 @@ deletes nothing.
   catalog or LaTeX document close above it, …) is never preselected for the
   Trash: Store once keeps the path working.
 - Folders that are **mostly the same**, or where one is a **partial copy** of
-  the other, are listed with what's only on each side. They differ, so
-  nothing is suggested for them.
+  the other, are listed between folders and files, with what's only on each
+  side. The first stays as it is; the second can **store once** the files it
+  shares with the first (each becomes a clone; names, places and its own
+  files stay), and a partial copy can go to the Trash.
 
 ### Rules
 

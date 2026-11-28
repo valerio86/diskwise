@@ -271,6 +271,20 @@ Open points, done 2026-11-28:
   ignored). 90%+ the same, or one fully contained in the other. Each folder
   in one pair, reported at the top. Information only in every UI.
 
+Mostly the same, made actionable (user's idea, 2026-11-28):
+- A pair is a group like the others (`NearFolders::copies`, `reclaimable`;
+  `Target::partial`). **Store once** (preselected where clones work) turns
+  each file of the second folder that matches one in the first (by contents;
+  renamed or moved ones too) into a clone of its match: names, places and
+  the second folder's own files stay. **Trash** only for a partial copy, and
+  only if, compared again right before, every file in it is in the first
+  (renamed files keep the first's names there, so it's never preselected).
+  Keeper swaps are refused for pairs.
+- Order everywhere: Folders, Mostly the same, Files. Files a pair covers are
+  folded out of the file groups; files inside an exact folder copy aren't
+  counted by a pair (no double counting). `act::compare_pair` re-walks and
+  re-hashes before acting; `store_once_file` re-checks each clone.
+
 Still open:
 - A hands-on click-through of the TUI and desktop Duplicates (Trash, store
   once, keep this one instead, intentional, forget).
