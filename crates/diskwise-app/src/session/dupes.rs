@@ -27,6 +27,9 @@ pub struct GroupState {
     pub size: u64,
     pub copies: Vec<Copy>,
     pub reclaimable: u64,
+    /// A pair of folders that are mostly the same (see `dupes::NearFolders`).
+    pub partial: bool,
+    pub near: Option<dupes::NearFolders>,
 }
 
 /// Everything needed to check in the background.
@@ -41,7 +44,8 @@ pub struct DupeJob {
 pub struct CopyView {
     pub path: String,
     pub frees: u64,
-    /// "keep" for the kept copy, else the action's name (snake_case).
+    /// "keeper" for the kept copy, else the action's name (snake_case; "keep"
+    /// is a copy kept as it is).
     pub action: String,
     pub label: String,
     pub explain: String,
@@ -72,6 +76,8 @@ pub struct GroupView {
     pub undecided: usize,
     /// Steps "Do it" would carry out.
     pub steps: usize,
+    /// For a pair of folders that are mostly the same: how they compare.
+    pub near: Option<dupes::NearFolders>,
 }
 
 #[derive(Serialize)]
@@ -87,8 +93,6 @@ pub struct DupesView {
     pub notice: Option<String>,
     /// How many choices are remembered (listed by `dupe_remembered`).
     pub remembered: usize,
-    /// Folders that are mostly the same, or partial copies (information only).
-    pub near: Vec<dupes::NearFolders>,
 }
 
 /// What "Do it" would do for a group, or why it can't.
@@ -143,17 +147,24 @@ impl Session {
         if generation != self.dupe_generation {
             return;
         }
+        // Folders, then folders that are mostly the same, then files: acting
+        // on a folder or a pair covers the files inside it.
+        let near = r
+            .near_folders
+            .into_iter()
+            .map(|n| (true, n.files_b, n.size_b, n.copies.clone(), Some(n)));
         let groups = r
             .folders
             .into_iter()
-            .map(|g| (true, g.files, g.size, g.copies, g.reclaimable))
+            .map(|g| (true, g.files, g.size, g.copies, None))
+            .chain(near)
             .chain(
                 r.groups
                     .into_iter()
-                    .map(|g| (false, 1, g.size, g.copies, g.reclaimable)),
+                    .map(|g| (false, 1, g.size, g.copies, None)),
             );
         self.dupe_groups = groups
-            .map(|(folder, files, size, mut copies, _)| {
+            .map(|(folder, files, size, mut copies, near)| {
                 // Put back what the user chose this session.
                 let id = dupes::group_id(&copies);
                 let reclaimable = self
@@ -166,10 +177,11 @@ impl Session {
                     size,
                     copies,
                     reclaimable,
+                    partial: near.is_some(),
+                    near,
                 }
             })
             .collect();
-        self.dupe_near = r.near_folders.clone();
         self.dupe_status = DupeStatus::Ready {
             shared: r.already_shared.len(),
             kept: r.kept.len() + r.kept_folders.len(),
@@ -192,7 +204,6 @@ impl Session {
             groups: self.dupe_groups.iter().map(group_view).collect(),
             notice: self.prefs_problem.clone(),
             remembered: self.prefs.remembered().len(),
-            near: self.dupe_near.clone(),
         }
     }
 
@@ -224,7 +235,11 @@ impl Session {
         if i == 0 {
             return Err("That's the copy being kept.".into());
         }
-        if !dupes::choices(&g.copies[0], &g.copies[i]).contains(&action) {
+        let allowed = match &g.near {
+            Some(n) => dupes::pair_choices(&g.copies, n.contained),
+            None => dupes::choices(&g.copies[0], &g.copies[i]),
+        };
+        if !allowed.contains(&action) {
             return Err("That isn't possible for this copy.".into());
         }
         let was = g.copies[i].action;
@@ -247,6 +262,9 @@ impl Session {
             .ok_or("That group of duplicates isn't listed any more.")?;
         // Distinct fields: the group is changed, the snapshot and prefs only read.
         let g = &mut self.dupe_groups[gi];
+        if g.partial {
+            return Err("For folders that are mostly the same, the first stays as it is and only files the second shares with it change.".into());
+        }
         let i = g
             .copies
             .iter()
@@ -334,7 +352,7 @@ impl Session {
                 body: "That group of duplicates has changed. Look at the list again.".into(),
             };
         };
-        let plan = act::plan(&g.copies, g.folder);
+        let plan = act::plan(&g.copies, g.folder, g.partial);
         if plan.steps.is_empty() {
             return DupePlan::Refuse {
                 title: "Nothing chosen yet".into(),
@@ -443,7 +461,7 @@ impl Session {
 
 fn group_view(g: &GroupState) -> GroupView {
     let keeper = &g.copies[0];
-    let plan = act::plan(&g.copies, g.folder);
+    let plan = act::plan(&g.copies, g.folder, g.partial);
     GroupView {
         id: g.id.clone(),
         folder: g.folder,
@@ -452,6 +470,7 @@ fn group_view(g: &GroupState) -> GroupView {
         reclaimable: g.reclaimable,
         undecided: plan.undecided,
         steps: plan.steps.len(),
+        near: g.near.clone(),
         copies: g
             .copies
             .iter()
@@ -459,7 +478,7 @@ fn group_view(g: &GroupState) -> GroupView {
             .map(|(i, c)| {
                 let (action, label, explain) = match c.action.filter(|_| i > 0) {
                     None => (
-                        "keep".to_string(),
+                        "keeper".to_string(),
                         "Keep".to_string(),
                         "This copy stays as it is.".to_string(),
                     ),
@@ -481,13 +500,16 @@ fn group_view(g: &GroupState) -> GroupView {
                     choices: if i == 0 {
                         Vec::new()
                     } else {
-                        dupes::choices(keeper, c)
-                            .into_iter()
-                            .map(|a| Choice {
-                                action: a,
-                                label: a.label(),
-                            })
-                            .collect()
+                        match &g.near {
+                            Some(n) => dupes::pair_choices(&g.copies, n.contained),
+                            None => dupes::choices(keeper, c),
+                        }
+                        .into_iter()
+                        .map(|a| Choice {
+                            action: a,
+                            label: a.label(),
+                        })
+                        .collect()
                     },
                     synced: c.synced,
                     reference: c.reference.clone(),
@@ -570,7 +592,7 @@ mod tests {
         assert_eq!(v.groups.len(), 1);
         let g = &v.groups[0];
         assert!(g.copies[0].path.ends_with("/Docs/a.bin"));
-        assert_eq!(g.copies[0].action, "keep");
+        assert_eq!(g.copies[0].action, "keeper");
         let named = g
             .copies
             .iter()

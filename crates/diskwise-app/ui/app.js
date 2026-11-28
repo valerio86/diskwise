@@ -712,9 +712,6 @@ function renderSelected() {
 // Each extra copy has a chosen action the user can change; "Do it" carries
 // out a group's choices after a confirmation, each step checked again first.
 
-/** A "mostly the same" pair is named by its two folders (positions change on re-checks). */
-const nearId = (n) => `near:${n.a}\u0000${n.b}`;
-
 const baseName = (path) => path.replace(/\/$/, "").split("/").pop() || path;
 
 async function refreshDupes() {
@@ -724,8 +721,7 @@ async function refreshDupes() {
     return;
   }
   const groups = state.dupes.groups;
-  const nearOk = (state.dupes.near ?? []).some((n) => nearId(n) === state.dupe);
-  if (!nearOk && !groups.some((g) => g.id === state.dupe)) state.dupe = groups[0]?.id ?? null;
+  if (!groups.some((g) => g.id === state.dupe)) state.dupe = groups[0]?.id ?? null;
   renderDupes();
 }
 
@@ -791,21 +787,23 @@ function renderDupes(progress) {
       h("span", { class: "sg-bar", "aria-hidden": "true" }, h("span", { class: "dp-fill", style: { width: `${(g.reclaimable / largest) * 100}%` } })),
     );
   const section = (title, gs) => (gs.length ? h("section", { class: "sg-group" }, h("h2", {}, title), gs.map(row)) : null);
-  const near = d?.near ?? [];
-  const nearRow = (n) =>
+  const nearRow = (g) =>
     h(
       "button",
-      { type: "button", class: "sg-row", "data-id": nearId(n), title: `${n.a}\n${n.b}`, "aria-current": state.dupe === nearId(n) ? "true" : null, onclick: () => showDupe(nearId(n)) },
-      h("span", { class: "sg-title" }, baseName(n.b), " ", h("span", { class: "dp-sub" }, n.contained ? "· partial copy" : `· ${Math.floor(n.permille / 10)}% the same`)),
-      h("span", { class: "sg-size" }, bytes(n.same_bytes)),
-      h("span", { class: "sg-explains" }, "Differ · information only"),
+      { type: "button", class: "sg-row", "data-id": g.id, title: `${g.near.a}\n${g.near.b}`, "aria-current": g.id === state.dupe ? "true" : null, onclick: () => showDupe(g.id) },
+      h("span", { class: "sg-title" }, baseName(g.near.b), " ", h("span", { class: "dp-sub" }, g.near.contained ? "· partial copy" : `· ${Math.floor(g.near.permille / 10)}% the same`)),
+      h("span", { class: "sg-size" }, bytes(g.reclaimable)),
+      h("span", { class: "sg-bar", "aria-hidden": "true" }, h("span", { class: "dp-fill", style: { width: `${(g.reclaimable / largest) * 100}%` } })),
     );
+  // Folders, then folders that are mostly the same, then files: acting on a
+  // folder or a pair covers the files inside it.
+  const pairs = groups.filter((g) => g.near);
   fill(
     $("dp-list"),
-    d?.status === "ready" && !groups.length && !near.length ? h("p", { class: "empty", style: { padding: "12px 10px" } }, "No duplicates that would free space.") : null,
-    section("Folders", groups.filter((g) => g.folder)),
+    d?.status === "ready" && !groups.length ? h("p", { class: "empty", style: { padding: "12px 10px" } }, "No duplicates that would free space.") : null,
+    section("Folders", groups.filter((g) => g.folder && !g.near)),
+    pairs.length ? h("section", { class: "sg-group" }, h("h2", {}, "Mostly the same"), pairs.map(nearRow)) : null,
     section("Files", groups.filter((g) => !g.folder)),
-    near.length ? h("section", { class: "sg-group" }, h("h2", {}, "Mostly the same"), near.map(nearRow)) : null,
   );
   renderDupeDetail();
 }
@@ -819,18 +817,22 @@ function showDupe(id) {
   renderDupeDetail();
 }
 
-function renderNearDetail(n) {
+function renderNearDetail(g) {
+  const n = g.near;
+  const second = g.copies[1];
+  const live = state.summary?.live;
   const list = (names, count) =>
     count
       ? h("ul", { class: "sd-items" }, names.map((p) => h("li", {}, h("span", { class: "dp-path", style: { gridColumn: "1 / -1" } }, p))), count > names.length ? h("li", {}, h("span", { class: "dp-sub" }, `… ${count} in all`)) : null)
       : h("p", { class: "dp-explain" }, "Nothing.");
-  const folder = (label, path, size, files) =>
-    h(
-      "li",
-      { class: "dp-copy" },
-      h("div", { class: "dp-copy-head" }, h("span", { class: "dp-role" }, label), h("span", { class: "dp-path" }, `${path}/`), h("span", { class: "dp-frees" }, `${bytes(size)} · ${files.toLocaleString()} files`)),
-      h("div", { class: "dp-copy-body" }, h("div", { class: "dp-controls" }, h("button", { type: "button", class: "link", onclick: () => invoke("reveal", { path }).catch((e) => toast(String(e))) }, "Show in Finder"))),
-    );
+  const show = (path) => h("button", { type: "button", class: "link", onclick: () => invoke("reveal", { path }).catch((e) => toast(String(e))) }, "Show in Finder");
+  const explain = {
+    store_once: "Store once: each file it shares with the first becomes a clone of its match. Names, places and its own files stay; the shared contents are stored once.",
+    trash: "Goes to the Trash: everything in it is also in the first (files renamed or moved keep the first's names there).",
+    keep: "Kept as it is, and remembered for next time.",
+    review: "Your call: choose what happens to it.",
+    nothing: "Its shared files already share storage with the first.",
+  };
   fill(
     $("dp-detail"),
     h(
@@ -838,15 +840,61 @@ function renderNearDetail(n) {
       { class: "sd-head" },
       h("p", { class: "sd-level" }, n.contained ? "Partial copy" : "Mostly the same", h("span", { class: "sd-meta" }, `${bytes(n.same_bytes)} the same${n.moved ? ` · ${n.moved} files renamed or moved` : ""}`)),
       h("h1", {}, baseName(n.b)),
+      h("p", { class: "sd-size" }, `${bytes(g.reclaimable)} reclaimable`),
     ),
     h(
       "p",
       { class: "sd-why" },
       n.contained
-        ? "Everything in the second folder is also in the first. They differ, so diskwise won't act on them: look at them and keep, merge or move them yourself."
-        : `These folders are ${Math.floor(n.permille / 10)}% the same, but not identical, so diskwise won't act on them. Look at what differs below.`,
+        ? "Everything in the second folder is also in the first."
+        : `These folders are ${Math.floor(n.permille / 10)}% the same, but not identical.`,
+      " The first stays as it is.",
     ),
-    h("ul", { class: "dp-copies" }, folder(n.contained ? "Has it all" : "First", n.a, n.size_a, n.files_a), folder(n.contained ? "Partial" : "Second", n.b, n.size_b, n.files_b)),
+    h(
+      "ul",
+      { class: "dp-copies" },
+      h(
+        "li",
+        { class: "dp-copy" },
+        h("div", { class: "dp-copy-head" }, h("span", { class: "dp-role r-keeper" }, n.contained ? "Has it all" : "Keep"), h("span", { class: "dp-path" }, `${n.a}/`), h("span", { class: "dp-frees" }, `${bytes(n.size_a)} · ${n.files_a.toLocaleString()} files`)),
+        h("div", { class: "dp-copy-body" }, h("div", { class: "dp-controls" }, show(n.a))),
+      ),
+      h(
+        "li",
+        { class: "dp-copy" },
+        h("div", { class: "dp-copy-head" }, h("span", { class: `dp-role r-${second.action}` }, second.label[0].toUpperCase() + second.label.slice(1)), h("span", { class: "dp-path" }, `${n.b}/`), h("span", { class: "dp-frees" }, `${bytes(n.size_b)} · ${n.files_b.toLocaleString()} files`)),
+        h(
+          "div",
+          { class: "dp-copy-body" },
+          h("p", { class: "dp-explain" }, explain[second.action] ?? second.explain),
+          second.synced ? h("p", { class: "dp-note" }, "In a synced folder: changes reach every synced device.") : null,
+          h(
+            "div",
+            { class: "dp-controls" },
+            second.choices.length
+              ? h(
+                  "div",
+                  { class: "seg", role: "group", "aria-label": `What happens to ${n.b}` },
+                  second.choices.map((ch) =>
+                    h("button", { type: "button", "aria-pressed": ch.action === second.action ? "true" : "false", onclick: () => setDupeAction(g.id, second.path, ch.action) }, ch.label[0].toUpperCase() + ch.label.slice(1)),
+                  ),
+                )
+              : null,
+            show(n.b),
+            h("button", { type: "button", class: "link", onclick: () => chooseIntentional(g.id, second.path) }, "Intentional…"),
+          ),
+        ),
+      ),
+    ),
+    h(
+      "div",
+      { class: "actions", style: { marginBottom: "24px" } },
+      h(
+        "button",
+        { type: "button", class: "btn primary", disabled: !live || g.steps === 0 ? true : null, onclick: async () => showDupePlan(g.id, await invoke("dupe_plan", { id: g.id })) },
+        "Do it…",
+      ),
+    ),
     h("section", { class: "sd-block" }, h("h2", {}, "Only in the first"), list(n.only_a, n.only_a_count)),
     h("section", { class: "sd-block" }, h("h2", {}, "Only in the second"), list(n.only_b, n.only_b_count)),
   );
@@ -854,9 +902,8 @@ function renderNearDetail(n) {
 
 function renderDupeDetail() {
   const pane = $("dp-detail");
-  const n = (state.dupes?.near ?? []).find((x) => nearId(x) === state.dupe);
-  if (n) return renderNearDetail(n);
   const g = dupeGroup(state.dupe);
+  if (g?.near) return renderNearDetail(g);
   if (!g) {
     fill(pane, state.dupes?.status === "ready" ? h("p", { class: "empty" }, "Nothing selected.") : null);
     return;
@@ -1064,7 +1111,7 @@ function showDupePlan(id, plan) {
     h(
       "ul",
       { class: "targets" },
-      h("li", {}, h("span", { class: "i-size dp-role r-keep" }, "Keep"), h("span", { class: "i-path" }, plan.keeper)),
+      h("li", {}, h("span", { class: "i-size dp-role r-keeper" }, "Keep"), h("span", { class: "i-path" }, plan.keeper)),
       plan.steps.map((s) => h("li", {}, h("span", { class: `i-size dp-role r-${s.how}` }, label[s.how]), h("span", { class: "i-path" }, `${s.target.copy}  ·  ${bytes(s.bytes)}`))),
     ),
     h("p", {}, `${bytes(plan.total)} freed in total. Each copy is checked again first: it must still match the kept one exactly. Copies moved to the Trash can be taken back out until it's emptied.`),
