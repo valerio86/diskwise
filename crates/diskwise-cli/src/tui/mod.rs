@@ -94,7 +94,12 @@ fn scan_with_progress(
         ..Default::default()
     };
     let root_owned = root.to_path_buf();
-    let handle = thread::spawn(move || diskwise_core::snapshot(&root_owned, opts, true));
+    let handle = thread::spawn(move || {
+        let snap = diskwise_core::snapshot(&root_owned, opts, true)?;
+        // Kept for "what grew since last time"; a failure only costs that.
+        let _ = diskwise_core::history::remember(&snap);
+        Ok::<_, std::io::Error>(snap)
+    });
     let started = Instant::now();
     let label = root.display().to_string();
     while !handle.is_finished() {

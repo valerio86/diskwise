@@ -36,7 +36,7 @@ pub const DEFAULT_MIN_SIZE: u64 = 1 << 20;
 pub mod act;
 mod folders;
 pub mod prefs;
-mod refs;
+pub(crate) mod refs;
 pub use folders::{FolderGroup, NearFolders};
 pub use prefs::Prefs;
 
@@ -156,14 +156,29 @@ pub(crate) fn collect_in(
     parent_collects || protection.is_user_home(child)
 }
 
-/// Keep only files whose size another candidate shares: the rest can't have a duplicate.
+/// Keep only files whose size another candidate shares (the rest can't have a
+/// duplicate), or that are another version of a candidate (`versions`).
 pub(crate) fn keep_size_collisions(files: &mut Vec<LargeFile>) {
     let mut counts: HashMap<u64, u32> = HashMap::new();
     for f in files.iter() {
         *counts.entry(f.size).or_default() += 1;
     }
-    files.retain(|f| counts[&f.size] > 1);
+    let versions = crate::versions::sharing_a_key(files);
+    files.retain(|f| counts[&f.size] > 1 || versions.contains(&f.path));
     files.sort_by(|a, b| a.path.cmp(&b.path));
+}
+
+/// How many of a snapshot's candidates could be duplicates: those sharing
+/// their size with another (the rest are only there as possible versions).
+pub fn candidates(snap: &Snapshot) -> usize {
+    let mut counts: HashMap<u64, u32> = HashMap::new();
+    for f in &snap.large_files {
+        *counts.entry(f.size).or_default() += 1;
+    }
+    snap.large_files
+        .iter()
+        .filter(|f| counts[&f.size] > 1)
+        .count()
 }
 
 /// Counters a UI can read while [`find`] runs.
@@ -315,7 +330,7 @@ pub fn find(
     prefs: &Prefs,
 ) -> Report {
     let mut report = Report {
-        candidates: snap.large_files.len() as u64,
+        candidates: candidates(snap) as u64,
         ..Default::default()
     };
     if snap.platform() != crate::platform::CURRENT {
@@ -327,9 +342,16 @@ pub fn find(
     let protection = Protection::for_platform(snap.platform());
 
     // Stage 0: still there and unchanged since the scan.
+    // Only files sharing a size can be duplicates (the scan also keeps
+    // possible versions, which needn't).
+    let mut sizes: HashMap<u64, u32> = HashMap::new();
+    for f in &snap.large_files {
+        *sizes.entry(f.size).or_default() += 1;
+    }
     let live: Vec<Live> = snap
         .large_files
         .par_iter()
+        .filter(|f| sizes[&f.size] > 1)
         .filter_map(|f| {
             // Never suggest anything for system or package-manager files.
             if protection.reason(&f.path).is_some() {
@@ -351,7 +373,7 @@ pub fn find(
             })
         })
         .collect();
-    report.changed = snap.large_files.len() as u64 - live.len() as u64;
+    report.changed = report.candidates - live.len() as u64;
 
     // Stage 1: sizes, with hard links of one file counted as one.
     let mut by_size: HashMap<u64, Vec<Live>> = HashMap::new();

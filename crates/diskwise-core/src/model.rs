@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Version of the JSON snapshot format. Bump when the shape changes.
-pub const SNAPSHOT_VERSION: u32 = 5;
+pub const SNAPSHOT_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +80,9 @@ pub struct Snapshot {
     pub scanned_at: i64,
     pub duration_ms: u64,
     pub min_node_size: u64,
+    /// Other mounted filesystems inside the root were left out (the default).
+    #[serde(default = "yes")]
+    pub one_filesystem: bool,
     pub tree: Node,
     pub errors: ErrorSummary,
     /// Mount points of other filesystems inside the root that were not scanned.
@@ -87,9 +90,11 @@ pub struct Snapshot {
     pub skipped_mounts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<crate::system::SystemInfo>,
-    /// Files that could have duplicates: big enough to matter, in places where
-    /// people keep their own files, and sharing their size with another file.
-    /// Input for `dupes::find`; empty in snapshots older than version 5.
+    /// Files that could have duplicates or other versions: big enough to
+    /// matter, in places where people keep their own files, and sharing their
+    /// size with another file or named as another version of one. Input for
+    /// `dupes::find` and `versions::find`; empty in snapshots older than
+    /// version 5, and only size collisions before version 6.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub large_files: Vec<LargeFile>,
     /// Folders kept in sync with a cloud or other devices (Dropbox, Syncthing,
@@ -128,6 +133,10 @@ pub struct LargeFile {
     pub dev: u64,
     pub ino: u64,
     pub nlink: u64,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Snapshot {

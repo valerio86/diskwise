@@ -118,6 +118,66 @@ enum Command {
         #[arg(long, value_enum)]
         prefer: Option<PreferArg>,
     },
+    /// Find older versions of files: names that match once version numbers,
+    /// words like "final" or "draft", and dates at the end are taken out
+    /// (`Foo-3.1.dmg`, `Foo-3.4.dmg`). The newest is the one to keep; the
+    /// others are for you to review. Nothing is deleted.
+    Versions {
+        /// Folder to look in (default: your home folder).
+        #[arg(conflicts_with = "from")]
+        path: Option<PathBuf>,
+        /// Use a saved snapshot of this machine instead of scanning.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// How many groups to list.
+        #[arg(long, default_value_t = 20)]
+        top: usize,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Find big folders and files nothing has changed in for years: candidates
+    /// to archive on another drive. Nothing is moved or deleted.
+    Cold {
+        /// Folder to look in (default: your home folder).
+        #[arg(conflicts_with = "from")]
+        path: Option<PathBuf>,
+        /// Use a saved snapshot instead of scanning.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Unchanged for at least this many years.
+        #[arg(long, default_value_t = 2.0)]
+        years: f64,
+        /// Only list things at least this big (e.g. 100M, 1G).
+        #[arg(long, default_value = "100M", value_parser = parse_size_arg)]
+        min_size: u64,
+        /// How many items to list per folder.
+        #[arg(long, default_value_t = 8)]
+        top: usize,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what grew since an earlier scan. Every scan diskwise makes is kept
+    /// for this (in its settings folder), so there's nothing to set up: run it
+    /// again later.
+    Growth {
+        /// Folder to scan and compare (default: your home folder).
+        path: Option<PathBuf>,
+        /// Compare with a scan at least this many days old (default: 1 day if
+        /// there is one, else the last scan).
+        #[arg(long)]
+        days: Option<f64>,
+        /// Only list changes at least this big (e.g. 100M, 1G).
+        #[arg(long, default_value = "100M", value_parser = parse_size_arg)]
+        min_change: u64,
+        /// List the saved scans of the folder instead.
+        #[arg(long)]
+        list: bool,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// List the rules in effect.
     Rules {
         /// Your own rules file (TOML), listed first.
@@ -167,6 +227,7 @@ fn main() -> Result<()> {
             };
             let snap = diskwise_core::snapshot(&path, opts, !no_system)
                 .with_context(|| format!("scanning {}", path.display()))?;
+            remember(&snap);
             if let Some(out) = out {
                 fs::write(&out, serde_json::to_vec(&snap)?)
                     .with_context(|| format!("writing {}", out.display()))?;
@@ -194,8 +255,10 @@ fn main() -> Result<()> {
                         one_filesystem: !cross_mounts,
                         ..Default::default()
                     };
-                    diskwise_core::snapshot(&path, opts, true)
-                        .with_context(|| format!("scanning {}", path.display()))?
+                    let snap = diskwise_core::snapshot(&path, opts, true)
+                        .with_context(|| format!("scanning {}", path.display()))?;
+                    remember(&snap);
+                    snap
                 }
             };
             let now = now();
@@ -233,29 +296,11 @@ fn main() -> Result<()> {
             no_cache,
             prefer,
         } => {
-            let snap = match from {
-                Some(file) => load_snapshot(&file)?,
-                None => {
-                    let path = match path {
-                        Some(p) => p,
-                        None => std::env::var_os("HOME")
-                            .map(PathBuf::from)
-                            .context("HOME isn't set; give a folder to look in")?,
-                    };
-                    eprintln!("Scanning {} …", path.display());
-                    diskwise_core::snapshot(&path, ScanOptions::default(), false)
-                        .with_context(|| format!("scanning {}", path.display()))?
-                }
-            };
+            let snap = home_snapshot(path, from)?;
             if snap.version < 5 {
                 anyhow::bail!("this snapshot predates duplicate detection; scan again");
             }
-            if snap.platform() != platform::CURRENT {
-                anyhow::bail!(
-                    "this snapshot is from another operating system ({}); duplicates can only be checked on the machine that was scanned",
-                    snap.platform().os
-                );
-            }
+            same_machine(&snap, "duplicates")?;
             let cache = if no_cache {
                 None
             } else {
@@ -263,22 +308,13 @@ fn main() -> Result<()> {
             };
             eprintln!(
                 "Comparing {} files of 1 MB or more …",
-                snap.large_files.len()
+                diskwise_core::dupes::candidates(&snap)
             );
             let prefer = prefer.map(|p| match p {
                 PreferArg::Original => diskwise_core::dupes::Prefer::Original,
                 PreferArg::Newest => diskwise_core::dupes::Prefer::NewestCopy,
             });
-            let mut prefs = match diskwise_core::dupes::Prefs::default_path()
-                .map(|p| diskwise_core::dupes::Prefs::load(&p))
-            {
-                Some(Ok(p)) => p,
-                Some(Err(e)) => {
-                    eprintln!("Note: {e}");
-                    Default::default()
-                }
-                None => Default::default(),
-            };
+            let mut prefs = load_prefs();
             if let Some(prefer) = prefer {
                 prefs.prefer = prefer;
             }
@@ -287,6 +323,100 @@ fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 print_dupes(&report, top);
+            }
+        }
+        Command::Versions {
+            path,
+            from,
+            top,
+            json,
+        } => {
+            let snap = home_snapshot(path, from)?;
+            if snap.version < 6 {
+                anyhow::bail!("this snapshot predates version detection; scan again");
+            }
+            same_machine(&snap, "versions")?;
+            let report = diskwise_core::versions::find(&snap, &load_prefs());
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_versions(&report, top);
+            }
+        }
+        Command::Cold {
+            path,
+            from,
+            years,
+            min_size,
+            top,
+            json,
+        } => {
+            let snap = home_snapshot(path, from)?;
+            let opts = diskwise_core::cold::Options {
+                min_age_days: (years * 365.0).round().max(1.0) as u32,
+                min_size,
+            };
+            // Ages count from the scan, not from now.
+            let report = diskwise_core::cold::find(&snap, snap.scanned_at, opts);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_cold(&report, years, top);
+            }
+        }
+        Command::Growth {
+            path,
+            days,
+            min_change,
+            list,
+            json,
+        } => {
+            use diskwise_core::history;
+            let dir = history::default_dir().context("HOME isn't set")?;
+            let path = match path {
+                Some(p) => p,
+                None => home()?,
+            };
+            if list {
+                let root = fs::canonicalize(&path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                let saved = history::list(&dir, &root.display().to_string());
+                if saved.is_empty() {
+                    println!("No saved scans of {} yet.", path.display());
+                }
+                for s in saved {
+                    let size = history::load(&s.path)
+                        .map(|e| human_bytes(e.tree.allocated))
+                        .unwrap_or_else(|_| "unreadable".into());
+                    println!("{}  {size:>9}", date_time(s.scanned_at));
+                }
+                return Ok(());
+            }
+            eprintln!("Scanning {} …", path.display());
+            let snap = diskwise_core::snapshot(&path, ScanOptions::default(), false)
+                .with_context(|| format!("scanning {}", path.display()))?;
+            // By default the latest scan at least a day old (other commands
+            // scan too, so the last one may be minutes ago), else the latest.
+            let min_age = days.map_or(0, |d| (d * 86_400.0) as i64);
+            let before = match days {
+                Some(_) => history::previous(&dir, &snap, min_age),
+                None => history::previous(&dir, &snap, 86_400)
+                    .or_else(|| history::previous(&dir, &snap, 0)),
+            };
+            remember(&snap);
+            let Some(before) = before else {
+                println!(
+                    "No earlier scan of {} saved{}. This one is now: run `diskwise growth` again later to see what grew.",
+                    path.display(),
+                    if min_age > 0 { " that old" } else { "" }
+                );
+                return Ok(());
+            };
+            let growth = history::compare(&before, &snap, min_change);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&growth)?);
+            } else {
+                print_growth(&growth, &snap);
             }
         }
         Command::Rules { rules, os } => {
@@ -313,6 +443,245 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn home() -> Result<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .context("HOME isn't set; give a folder to look in")
+}
+
+/// A saved snapshot, or a fresh scan of `path` (default: the home folder),
+/// which is also kept for `diskwise growth`.
+fn home_snapshot(path: Option<PathBuf>, from: Option<PathBuf>) -> Result<Snapshot> {
+    if let Some(file) = from {
+        return load_snapshot(&file);
+    }
+    let path = match path {
+        Some(p) => p,
+        None => home()?,
+    };
+    eprintln!("Scanning {} …", path.display());
+    let snap = diskwise_core::snapshot(&path, ScanOptions::default(), false)
+        .with_context(|| format!("scanning {}", path.display()))?;
+    remember(&snap);
+    Ok(snap)
+}
+
+fn same_machine(snap: &Snapshot, what: &str) -> Result<()> {
+    if snap.platform() != platform::CURRENT {
+        anyhow::bail!(
+            "this snapshot is from another operating system ({}); {what} can only be checked on the machine that was scanned",
+            snap.platform().os
+        );
+    }
+    Ok(())
+}
+
+/// Keep a fresh scan for `diskwise growth`; a failure is only a note.
+fn remember(snap: &Snapshot) {
+    if let Err(e) = diskwise_core::history::remember(snap) {
+        eprintln!("Note: {e}");
+    }
+}
+
+/// The saved duplicate/keep choices (defaults, with a note, if unreadable).
+fn load_prefs() -> diskwise_core::dupes::Prefs {
+    match diskwise_core::dupes::Prefs::default_path().map(|p| diskwise_core::dupes::Prefs::load(&p))
+    {
+        Some(Ok(p)) => p,
+        Some(Err(e)) => {
+            eprintln!("Note: {e}");
+            Default::default()
+        }
+        None => Default::default(),
+    }
+}
+
+/// `2026-11-28` in local time.
+fn date(at: i64) -> String {
+    local(at, "%Y-%m-%d")
+}
+
+fn date_time(at: i64) -> String {
+    local(at, "%Y-%m-%d %H:%M")
+}
+
+fn local(at: i64, fmt: &str) -> String {
+    diskwise_core::local_time(at, fmt)
+}
+
+/// `~/Photos` for paths in your own home folder.
+fn tilde(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(h) if h.len() > 1 => match path.strip_prefix(h.trim_end_matches('/')) {
+            Some("") => "~".into(),
+            Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+            _ => path.to_string(),
+        },
+        _ => path.to_string(),
+    }
+}
+
+fn print_versions(r: &diskwise_core::versions::Report, top: usize) {
+    use diskwise_core::versions::NewestBy;
+    if r.groups.is_empty() {
+        println!("No older versions found.");
+    } else {
+        println!(
+            "{} in older versions of {} files. The newest is listed first; the older ones",
+            human_bytes(r.older()),
+            r.groups.len()
+        );
+        println!("are yours to review: an old version may be the only copy of something.\n");
+    }
+    for g in r.groups.iter().take(top) {
+        let by = match g.by {
+            NewestBy::Number => "highest version",
+            NewestBy::Changed => "changed last",
+        };
+        println!(
+            "{:>9}  {} ({} versions; newest = {by})",
+            human_bytes(g.older),
+            g.name,
+            g.versions.len()
+        );
+        for (i, v) in g.versions.iter().enumerate() {
+            let mark = if i < g.newest {
+                "newest"
+            } else if v.kept {
+                "kept"
+            } else {
+                "older"
+            };
+            let mut notes = Vec::new();
+            if v.synced {
+                notes.push("synced");
+            }
+            if v.reference.is_some() {
+                notes.push("something may refer to it");
+            }
+            let notes = if notes.is_empty() {
+                String::new()
+            } else {
+                format!("  ({})", notes.join(", "))
+            };
+            println!(
+                "    {mark:>6}  {}  {:>9}  {}{notes}",
+                date(v.mtime),
+                human_bytes(v.allocated),
+                tilde(&v.path)
+            );
+        }
+    }
+    if r.groups.len() > top {
+        println!("… and {} more (--top to see more).", r.groups.len() - top);
+    }
+    if !r.kept.is_empty() {
+        println!(
+            "\n{} more groups whose older versions you chose to keep.",
+            r.kept.len()
+        );
+    }
+    if r.changed > 0 {
+        println!(
+            "\nNote: {} files changed since the scan and were skipped.",
+            r.changed
+        );
+    }
+}
+
+fn print_cold(r: &diskwise_core::cold::Report, years: f64, top: usize) {
+    if r.items.is_empty() {
+        println!("Nothing big has gone unchanged for {years} years.");
+        return;
+    }
+    println!(
+        "{} in {} folders and files unchanged since before {}. Worth archiving on another",
+        human_bytes(r.total()),
+        r.items.len(),
+        date(r.cutoff)
+    );
+    println!(
+        "drive if you don't need them here (\"unchanged\": opened maybe, but not modified).\n"
+    );
+    for a in &r.areas {
+        println!("{:>9}  {}", human_bytes(a.allocated), tilde(&a.path));
+        for &i in a.items.iter().take(top) {
+            let it = &r.items[i];
+            let what = if it.is_dir {
+                format!("{} files", it.files)
+            } else {
+                "file".into()
+            };
+            println!(
+                "    {:>9}  last change {}  {:>11}  {}{}",
+                human_bytes(it.allocated),
+                local(it.newest_mtime, "%Y-%m"),
+                what,
+                tilde(&it.path),
+                if it.synced { "  (synced)" } else { "" }
+            );
+        }
+        if a.items.len() > top {
+            println!(
+                "    … and {} more (--top to see more).",
+                a.items.len() - top
+            );
+        }
+    }
+}
+
+fn print_growth(g: &diskwise_core::history::Growth, snap: &Snapshot) {
+    let delta = g.after as i64 - g.before as i64;
+    let sign = |d: i64| {
+        if d < 0 {
+            format!("-{}", human_bytes(d.unsigned_abs()))
+        } else {
+            format!("+{}", human_bytes(d as u64))
+        }
+    };
+    println!(
+        "{}: {} → {} ({}) since {}.\n",
+        tilde(&snap.display_root()),
+        human_bytes(g.before),
+        human_bytes(g.after),
+        sign(delta),
+        date_time(g.since)
+    );
+    let section = |title: &str, list: &[diskwise_core::history::Change]| {
+        if list.is_empty() {
+            return;
+        }
+        println!("{title}");
+        for c in list.iter().take(15) {
+            let new = if c.before == 0 {
+                "  (new)"
+            } else if c.after == 0 {
+                "  (gone)"
+            } else {
+                ""
+            };
+            println!(
+                "  {:>10}  {}{}{new}",
+                sign(c.delta()),
+                tilde(&c.path),
+                if c.is_dir { "/" } else { "" }
+            );
+            for p in &c.parts {
+                println!("  {:>10}      {}", sign(p.delta()), tilde(&p.path));
+            }
+        }
+        if list.len() > 15 {
+            println!("  … and {} more.", list.len() - 15);
+        }
+        println!();
+    };
+    section("Grew", &g.grew);
+    section("Freed", &g.shrank);
+    if g.grew.is_empty() && g.shrank.is_empty() {
+        println!("Nothing changed by more than the minimum (--min-change).");
+    }
 }
 
 fn load_snapshot(file: &Path) -> Result<Snapshot> {

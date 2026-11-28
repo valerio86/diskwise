@@ -1,6 +1,6 @@
 # diskwise — handoff
 
-State of the project as of 2026-11-26, written so a new session can pick up
+State of the project as of 2026-11-28, written so a new session can pick up
 without the conversation that built it. README.md covers what diskwise does and
 how to use it; this file covers how to work on it and what's next.
 
@@ -13,11 +13,11 @@ how to use it; this file covers how to work on it and what's next.
 | — | Linux support (CI on Ubuntu + macOS) | done |
 | 3a | Terminal UI `diskwise tui` | done |
 | 3b | Desktop app (Tauri 2), `crates/diskwise-app` | first version done |
-| 4 | Duplicates, older versions, growth ("correlation" findings) | **in progress**: duplicates done (4.1, 4.2, open points); 4.3 next |
+| 4 | Duplicates, older versions, growth ("correlation" findings) | **in progress**: duplicates done (4.1, 4.2, open points); 4.3 core + CLI done, UIs await the user's call |
 | 5 | Optional local LLM to explain unrecognised folders | planned below |
 
 Four code reviews have been done and every finding fixed (commits 1ad8f48,
-0b0d063, 5b46a11, and the 4.2 review after 92f8fc4). 100 tests; clippy clean on macOS, Linux and the app.
+0b0d063, 5b46a11, the 4.2 review after 92f8fc4, and the 4.3 review). 117 tests; clippy clean on macOS, Linux and the app.
 
 ## Decisions already made (don't relitigate)
 
@@ -289,25 +289,88 @@ Still open:
 - A hands-on click-through of the TUI and desktop Duplicates (Trash, store
   once, keep this one instead, intentional, forget).
 
-### 4.3 next: older versions, cold data, growth
+### 4.3 older versions, cold data, growth: core + CLI done (2026-11-28)
 
-Scope (agreed with the user 2026-11-26; details still to decide with them):
-- **Older versions**: files that are versions of one another, not copies:
-  names that match after normalising (`_v2`, `-final`, `final2`, dates,
-  `(1)`, ` copy`), same type, different contents and times; installers of
-  one product at several versions (`Foo-3.1.dmg`, `Foo-3.4.dmg`). Suggest
-  keeping the newest; the rest are **review** (never preselected Trash:
-  "newest is the one you want" is a guess, an old version may be the only
-  copy of something).
-- **Cold data**: large and untouched for 2+ years, as an archive
-  suggestion. **Suggest only**: no archive action yet (an "archive to
-  another volume" action may come later; it breaks the "only ever the
-  Trash" model, so it needs its own design).
-- **Growth between snapshots** ("what grew since last time"): needs saved
-  snapshots to compare (where to keep them, how many, how big); also on the
-  server wish list (scheduled scans).
+Built after running candidate logic over ~ and looking at real cases first
+(the way the user likes to decide). Information only everywhere: nothing is
+moved or deleted. **Not in the TUI or desktop app yet**: where they go is the
+user's call (see "Decide with the user" below).
 
-How the user likes to work (from 4.1/4.2, worth keeping):
+- **Older versions** (`versions.rs`, `diskwise versions`). Name parsing is
+  hand-rolled (no regex crate): tokens split on separators, dots kept inside
+  numbers. Markers: version numbers (`v2`, `version 3`, `4.3.0.37`, `3.1`),
+  words (`final draft old new latest backup bak copy rev revised edited
+  updated fixed`, optionally + small number), dates *not* at the start
+  (`_2025-11-07 1745`, `20230428`, `1.5.2022`). Not versions: camera/phone/
+  screenshot prefixes (`IMG_`, `PXL_`, `Screenshot`…), plain numbers
+  (scanned pages `News 1942 00363`, IDs), `(n)` suffixes (`Photos-001 (12)`
+  are export *parts*, not versions), dates at the start (monthly statements).
+  The leftover name needs 3+ letters. A clear number (`v`-prefixed, 3+ parts,
+  `version N`) groups across folders; bare 2-part numbers, words and dates
+  only within one folder (`Lecture 3.1` in two courses isn't a version).
+  Same label = same version (`v2`, `v2 (1)` are re-downloads: dupes' job).
+  Newest = highest number if every name has only a number, else last
+  changed; the rest are **review**, never preselected. `Prefs::is_kept`
+  (keep + intentional folders from duplicates) applies. Synced and
+  reference flags reuse `dupes::refs` (now `pub(crate)`).
+  First naive pass on ~ found 91 groups, nearly all noise (camera names,
+  scanned pages, export parts); the final rules find 3 real ones (208 MB):
+  stilson-road USGS topo editions (keep: historical), two old Lightroom
+  catalog zips, two Skype .debs.
+- **Scan change**: `large_files` now also keeps files that share a version
+  key with another (not only size collisions). `SNAPSHOT_VERSION` 6;
+  `versions` needs 6, dupes still 5. `dupes::find` filters to size
+  collisions first (`dupes::candidates`), so counts and stats are unchanged.
+  New `Snapshot::one_filesystem` (serde default true).
+- **Cold data** (`cold.rs`, `diskwise cold`): from the tree alone (no extra
+  scan data). The biggest folders/files (100 MB+, `--min-size`) unchanged for
+  2+ years (`--years`), maximal (none inside another), only in people's own
+  folders (same `collect_at_root`/`collect_in` scoping as dupes), never a
+  home, a protected path, an incomplete or lossy-named node. Grouped by the
+  home's top-level folder (`Report::areas`). Flags synced (at, inside or
+  holding a synced root). mtime, not atime (unreliable): the text says so.
+  On ~: 21.6 GB in 37 items, 18.1 GB of it ~/Photos (the Lightroom-managed
+  originals: family/pet event folders), the rest old
+  Documents/Downloads/wallpapers.
+- **Growth** (`history.rs`, `diskwise growth`): every live scan (CLI scan/
+  suggest/dupes/versions/cold/growth, TUI, desktop app) is saved via
+  `history::remember` to `<config>/history/<scanned_at>-<blake3(root)[..16]>.json`
+  (the tree only, ~0.5 MB for ~; write to tmp + rename). Retention: 2 latest
+  per root, then the latest per local day, 60 per root, 300 overall; pruning
+  is best effort. Only scans with the same `min_node_size` and
+  `one_filesystem` are compared. `compare` lists the deepest folders that
+  explain growth (a node is listed if it's new, or if its bigger changes
+  inside explain less than half; up to 3 `parts`), and the same for freed
+  space. Default baseline: the latest scan at least a day old, else the last.
+- `diskwise_core::local_time(at, fmt)`: strftime in local time, for the UIs.
+- Review (2026-11-28) found 10 issues, all fixed: a date part too big for u32
+  panicked every scan (`date_at` indexed a short Vec); old snapshots silently
+  missed versions (hence v6); growth across differently-made scans; synced
+  folders inside a cold folder; bare 2-part numbers grouped across folders;
+  slicing a date string; prune errors after a successful save; UTC-day
+  buckets; candidate counts including version-only files; protected files
+  counted as "changed".
+- Seen once: `dupes::tests::apfs_clones_free_nothing` failed in one full run
+  and passed in 7 reruns (with and without these changes): an APFS
+  private-size timing flake, pre-existing.
+
+Decide with the user (next step):
+- **Where versions / cold / growth go in the UIs**: more sections of the
+  Duplicates tab, or their own tab ("Over time"? growth + cold), or growth
+  as a line in the Suggestions totals ("+3.2 GB since last week, mostly …").
+- **Cold data and precious folders**: ~/Photos dominates, and moving those
+  folders outside Lightroom breaks the catalog. Options: a remembered "keep
+  here" per folder (like intentional duplicates), detect a .lrcat anywhere
+  that manages them, or skip folders a catalog owns. Keep the wording gentle:
+  these are personal photo folders, not clutter.
+- Whether old Lightroom catalog zips should be flagged "something may refer
+  to it" (they are because the catalog is one folder up: arguably noise for
+  .zip backups).
+- Possible follow-up seen in the data: `foo.tif` next to/elsewhere from
+  `foo.tif.gz` (an uncompressed copy of an archive) — e.g. a 100 MB
+  B593505905635.tif in Downloads whose .tif.gz is in stilson-road.
+
+How the user likes to work (from 4.1–4.3, worth keeping):
 - **Show concrete examples from their own disk before settling a policy**
   (they decided the Downloads rule and "mostly the same" actions that way).
   Run the candidate logic on ~ and show grouped real cases first.
@@ -318,22 +381,12 @@ How the user likes to work (from 4.1/4.2, worth keeping):
 - Prefer actions that can't lose anything (store once over Trash when in
   doubt); Trash only for clear cases, checked again right before acting.
 
-Pieces to reuse:
-- `dupes::refs` (links / catalogs that refer to a path), `dupes::prefs`
-  (saved choices + remembered/forget), `dupes::Choices` (session choices
-  re-applied after re-checks), `dupes::act` (check-then-act, `record` to
-  keep the snapshot in step, `forget`), `Snapshot::large_files` (1 MiB+
-  files in people's own folders: note it only keeps *size-colliding* files,
-  so versions (different sizes) need the scan to collect more, e.g. by name
-  pattern, or a separate list).
-- UI pattern: both UIs have a background check with progress, a list +
-  detail per group, per-item actions cycled with space / a segmented
-  control, a confirmation that lists exact paths, and a re-check afterwards.
-  Decide with the user whether versions/cold data join the Duplicates tab
-  (e.g. as more sections) or get their own.
-- Visual QA: TUI `render_real_snapshot` + `dev/cells2png.py`; desktop
-  `dev/preview.sh` (fixture includes the duplicates view).
-- Run `/code-review` after each step: every review so far found real bugs.
+Pieces to reuse for the UIs: both have a background check with progress, a
+list + detail per group, per-item actions cycled with space / a segmented
+control, a confirmation listing exact paths, and a re-check afterwards.
+Visual QA: TUI `render_real_snapshot` + `dev/cells2png.py`; desktop
+`dev/preview.sh`. Run `/code-review` after each step: every review so far
+found real bugs.
 
 ## Phase 5 plan: explain what no rule recognises
 

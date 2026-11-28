@@ -12,7 +12,7 @@ safe ways to reclaim it.
 | 2 | Rules engine + `suggest`: caches, regenerable data, app-managed data, your data, system space | ✅ |
 | 3a | Terminal UI (`diskwise tui`): browse, suggestions, move to Trash with verification | ✅ |
 | 3b | Desktop app (Tauri): treemap, suggestions, move to Trash | ✅ first version |
-| 4 | Duplicates (`diskwise dupes`, TUI tab, desktop section), older versions, growth over time | ⏳ duplicates done |
+| 4 | Duplicates (`diskwise dupes`, TUI tab, desktop section), older versions, cold data, growth over time | ⏳ duplicates done; versions, cold data and growth in the CLI |
 | 5 | Optional local LLM to explain unrecognised folders | ⏳ |
 
 ## Usage
@@ -27,6 +27,9 @@ cargo build --release
 ./target/release/diskwise suggest -c                 # one line per suggestion
 ./target/release/diskwise suggest --from disk.snapshot.json --json
 ./target/release/diskwise dupes                      # duplicate files in your home folder
+./target/release/diskwise versions                   # older versions of files (Foo-3.1.dmg, Foo-3.4.dmg)
+./target/release/diskwise cold                       # big things unchanged for 2+ years
+./target/release/diskwise growth                     # what grew since the last scan
 ./target/release/diskwise rules                      # list rules in effect
 ./target/release/diskwise tui                        # interactive browser
 ./target/release/diskwise tui --from disk.snapshot.json
@@ -227,6 +230,36 @@ recorded URLs can contain purchase keys.
 
 Add your own with `--rules my-rules.toml`: they take priority, and a rule with
 the same `id` as a built-in one replaces it.
+
+## Older versions, cold data, growth
+
+Information only: nothing here is moved or deleted.
+
+- **`diskwise versions [FOLDER]`**: files of 1 MB or more whose names match
+  once version markers are taken out: a version number (`v2`, `4.3.0.37`), a
+  word (`final`, `draft`, `old`, `backup`, `copy`…), or a date at the *end*
+  (`Catalog_2025-11-07`). Numbers that say *which* file it is stay part of the
+  name, so camera and screenshot names, scanned pages (`News 1942 00363`),
+  `Photos-001 (12)` export parts, and dates at the start (`20241031-statements`)
+  never group. Words and dates only group files in one folder; version
+  numbers group across folders (installers move around). The newest (highest
+  version, else last changed) is listed first; the older ones are for you to
+  review, since an old version may be the only copy of something. Saved
+  "keep" choices and intentional folders from duplicates apply here too.
+- **`diskwise cold [FOLDER]`**: the biggest folders and files (100 MB+) in
+  your own folders that nothing has *changed* in for 2+ years (`--years`,
+  `--min-size`), grouped by top-level folder: candidates to archive on
+  another drive. Access times aren't reliable, so "unchanged" means not
+  modified (opened, maybe).
+- **`diskwise growth [FOLDER]`**: what grew (and what was freed) since an
+  earlier scan, as the deepest folders that explain it. Every scan the CLI,
+  TUI and desktop app make is saved for this, as a small entry (the size tree
+  only) in `~/Library/Application Support/diskwise/history/`
+  (`~/.config/diskwise/history/` on Linux): the two latest per folder, then
+  one per day, 60 at most (300 in all). It compares with the latest scan at
+  least a day old (else the last one), made the same way (a scan that took
+  in other mounted drives is never compared with one that didn't);
+  `--days N` picks one at least N days old; `--list` shows what's saved.
 
 ## Layout
 

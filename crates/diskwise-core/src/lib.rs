@@ -2,7 +2,9 @@
 //! can't see, and turn both into cleanup suggestions. Supports macOS and Linux.
 
 pub mod actions;
+pub mod cold;
 pub mod dupes;
+pub mod history;
 pub mod model;
 pub mod platform;
 pub mod provenance;
@@ -10,6 +12,7 @@ pub mod rules;
 pub mod scan;
 pub mod suggest;
 pub mod system;
+pub mod versions;
 
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -30,6 +33,7 @@ pub fn snapshot(root: &Path, opts: ScanOptions, with_system: bool) -> std::io::R
     let root = &std::fs::canonicalize(root)?;
     let started = Instant::now();
     let min_node_size = opts.min_node_size;
+    let one_filesystem = opts.one_filesystem;
     let scan::ScanOutput {
         tree,
         errors,
@@ -70,6 +74,7 @@ pub fn snapshot(root: &Path, opts: ScanOptions, with_system: bool) -> std::io::R
             .unwrap_or(0),
         duration_ms: started.elapsed().as_millis() as u64,
         min_node_size,
+        one_filesystem,
         tree,
         errors,
         skipped_mounts,
@@ -94,6 +99,26 @@ pub fn human_bytes(n: u64) -> String {
     } else {
         format!("{v:.1} {}", UNITS[i])
     }
+}
+
+/// Format Unix seconds in local time with a `strftime` pattern (`%Y-%m-%d`).
+pub fn local_time(at: i64, fmt: &str) -> String {
+    let t = at as libc::time_t;
+    // SAFETY: an all-zero `tm` is valid; localtime_r fills it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let mut buf = [0u8; 64];
+    let Ok(fmt) = std::ffi::CString::new(fmt) else {
+        return at.to_string();
+    };
+    // SAFETY: valid pointers; strftime writes at most `buf.len()` bytes and
+    // returns how many it wrote (0 if it didn't fit).
+    let n = unsafe {
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return at.to_string();
+        }
+        libc::strftime(buf.as_mut_ptr().cast(), buf.len(), fmt.as_ptr(), &tm)
+    };
+    String::from_utf8_lossy(&buf[..n]).into_owned()
 }
 
 /// Parse sizes like `10M`, `500K`, `1G`, `2048` (binary multiples).

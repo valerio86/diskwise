@@ -385,6 +385,7 @@ mod tests {
             scanned_at: NOW,
             duration_ms: 0,
             min_node_size: 0,
+            one_filesystem: true,
             tree,
             errors: ErrorSummary::default(),
             skipped_mounts: vec![],
