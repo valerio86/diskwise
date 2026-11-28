@@ -181,7 +181,13 @@ pub fn check(snap: &Snapshot, protection: &Protection, t: &Target) -> Result<(),
     let changed = |p: &str| format!("{p} has changed since the scan. Scan again first.");
     let (copy, keeper) = (real(snap, &t.copy), real(snap, &t.keeper));
     if t.partial {
-        return compare_pair(snap, t).map(|_| ());
+        // Cheap checks only: `apply` compares the two folders (once) itself.
+        for p in [&t.copy, &t.keeper] {
+            if !fs::symlink_metadata(real(snap, p)).is_ok_and(|m| m.is_dir()) {
+                return Err(changed(p));
+            }
+        }
+        return Ok(());
     }
     if t.folder {
         for (display, path) in [(&t.copy, &copy), (&t.keeper, &keeper)] {
@@ -304,7 +310,20 @@ fn apply_pair(
     let n = compare_pair(snap, t)?;
     match how {
         How::Trash => {
-            // Only a copy whose every file is also in the keeper.
+            // Only a copy whose every file is also in the keeper, and nothing
+            // the comparison doesn't look at: version-control data (unpushed
+            // commits) or links.
+            let entries =
+                folders::walk(copy).ok_or("The folder has entries diskwise can't handle.")?;
+            if let Some((rel, _)) = entries.iter().find(|(rel, e)| {
+                matches!(e, Entry::Link(_))
+                    || rel.split('/').any(|c| matches!(c, ".git" | ".svn" | ".hg"))
+            }) {
+                return Err(format!(
+                    "{} holds {rel}, which wasn't compared (version-control data or a link), so it won't go to the Trash. Store once is still possible.",
+                    t.copy
+                ));
+            }
             if n.only_b_count > 0 {
                 return Err(format!(
                     "{} has {} file(s) that aren't in {} (e.g. {}), so it won't go to the Trash.",
@@ -731,6 +750,12 @@ mod tests {
             gone.set(true);
             fs::remove_dir_all(p).map_err(|e| e.to_string())
         };
+        // Version-control data isn't compared, so a copy holding it is refused.
+        write(&d.join("Part/P/.git/HEAD"), b"ref: unpushed");
+        let err = apply(&snap, &protection(), &t, How::Trash, &fake).unwrap_err();
+        assert!(err.contains(".git"), "{err}");
+        assert!(!gone.get());
+        fs::remove_dir_all(d.join("Part/P/.git")).unwrap();
         apply(&snap, &protection(), &t, How::Trash, &fake).unwrap();
         assert!(gone.get() && !d.join("Part/P").exists());
         assert!(d.join("Full/P/sub/f1.mov").exists());

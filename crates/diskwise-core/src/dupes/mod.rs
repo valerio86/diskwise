@@ -465,11 +465,9 @@ pub fn find(
     let paired: HashSet<&str> = report
         .near_folders
         .iter()
-        .filter(|n| {
-            n.copies
-                .get(1)
-                .is_some_and(|c| c.action != Some(Action::Keep))
-        })
+        // Only pairs that can act (store once, or the Trash for a partial
+        // copy); otherwise the files stay listed as files.
+        .filter(|n| n.contained || can_store_once(&n.copies[0], &n.copies[1]))
         .flat_map(|n| n.pairs.iter().map(|m| m.second_display.as_str()))
         .collect();
     for copies in by_hash.values_mut() {
@@ -765,6 +763,17 @@ impl Choices {
     pub fn set_keeper(&mut self, group: &str, keeper: &str) {
         self.keepers.insert(group.to_string(), keeper.to_string());
         self.actions.remove(keeper);
+    }
+
+    /// Put the user's choices back on a "mostly the same" pair: only actions a
+    /// pair allows, and never a different keeper (the first stays).
+    pub fn apply_pair(&self, copies: &mut [Copy], contained: bool) -> u64 {
+        if let Some(&a) = copies.get(1).and_then(|c| self.actions.get(&c.path))
+            && pair_choices(copies, contained).contains(&a)
+        {
+            copies[1].action = Some(a);
+        }
+        reclaimable(copies)
     }
 
     /// Put the user's choices back on a group (from a fresh report, or after a

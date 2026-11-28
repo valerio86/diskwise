@@ -118,9 +118,12 @@ impl App {
             .map(|(folder, files, size, mut copies, near)| {
                 // Put back what the user chose this session.
                 let id = dupes::group_id(&copies);
-                let reclaimable = self
-                    .choices
-                    .apply(&id, &mut copies, &self.prefs, &self.snap);
+                let reclaimable = match &near {
+                    Some(n) => self.choices.apply_pair(&mut copies, n.contained),
+                    None => self
+                        .choices
+                        .apply(&id, &mut copies, &self.prefs, &self.snap),
+                };
                 DupeGroup {
                     id,
                     folder,

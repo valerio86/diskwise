@@ -35,8 +35,9 @@ const MAX_ENTRIES: usize = 200_000;
 const TOTALS_SLACK: f64 = 0.01;
 
 /// Folders that are mostly the same: a copy that drifted (renamed, added or
-/// removed a few files). Information only: they differ, so nothing is
-/// preselected; the user decides.
+/// removed a few files), or a partial copy. The first stays as it is; the
+/// second can store once the files it shares with the first (preselected
+/// where clones work) or, for a partial copy, go to the Trash.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NearFolders {
     /// Probably the original (by location and name), then the other.
@@ -444,6 +445,12 @@ fn with_action(snap: &Snapshot, mut n: NearFolders, ctx: &Ctx) -> NearFolders {
     n.copies = vec![copy(&n.a, &ra, 0), copy(&n.b, &rb, n.reclaimable)];
     let synced = ctx.synced.iter().any(|s| n.b == *s || inside(&n.b, s));
     n.copies[1].synced = synced;
+    // Nothing can be freed if neither store once nor the Trash is possible:
+    // don't count it.
+    if !super::can_store_once(&n.copies[0], &n.copies[1]) && !n.contained {
+        n.reclaimable = 0;
+        n.copies[1].frees = 0;
+    }
     n.copies[1].action = Some(if n.reclaimable == 0 && !n.contained {
         Action::Nothing
     } else if synced {

@@ -417,9 +417,16 @@ fn print_dupes(r: &diskwise_core::dupes::Report, top: usize) {
                 );
             }
         }
+        if r.near_folders.len() > top {
+            println!(
+                "… and {} more (--top to see more).",
+                r.near_folders.len() - top
+            );
+        }
+        println!();
     }
     if !r.groups.is_empty() {
-        println!("\nFiles");
+        println!("Files");
     }
     for g in r.groups.iter().take(top) {
         println!(
