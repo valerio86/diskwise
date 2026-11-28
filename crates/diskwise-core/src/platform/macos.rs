@@ -232,3 +232,51 @@ pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(Path::new(&home).join("Library/Application Support/diskwise"))
 }
+
+/// Folders iCloud keeps in sync that a file walk can't tell apart from plain
+/// ones: ~/Desktop and ~/Documents when "Desktop & Documents Folders" is on.
+pub(crate) fn synced_folders() -> Vec<std::path::PathBuf> {
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        return Vec::new();
+    };
+    let mobile = home.join("Library/Mobile Documents");
+    [
+        ("Desktop", "FXICloudDriveDesktop"),
+        ("Documents", "FXICloudDriveDocuments"),
+    ]
+    .into_iter()
+    .filter_map(|(name, key)| {
+        let folder = home.join(name);
+        let setting = run("defaults", &["read", "com.apple.finder", key])
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out).trim() == "1");
+        let links_into_icloud = std::fs::symlink_metadata(&folder)
+            .is_ok_and(|m| m.file_type().is_symlink())
+            && std::fs::canonicalize(&folder).is_ok_and(|t| t.starts_with(&mobile));
+        let marked = xattr::get(&folder, "com.apple.icloud.desktop").is_ok_and(|v| v.is_some());
+        icloud_synced(setting, links_into_icloud, marked).then_some(folder)
+    })
+    .collect()
+}
+
+/// Any one sign is enough: Finder's setting, the folder being a link into
+/// iCloud Drive, or iCloud's marker on the folder itself. (The marker on the
+/// copies *inside* iCloud Drive is left over after syncing is turned off, so
+/// it doesn't count.)
+pub(crate) fn icloud_synced(setting: Option<bool>, links_into_icloud: bool, marked: bool) -> bool {
+    setting == Some(true) || links_into_icloud || marked
+}
+
+#[cfg(test)]
+mod icloud_tests {
+    use super::icloud_synced;
+
+    #[test]
+    fn signs() {
+        assert!(!icloud_synced(Some(false), false, false));
+        assert!(!icloud_synced(None, false, false));
+        assert!(icloud_synced(Some(true), false, false));
+        assert!(icloud_synced(None, true, false));
+        assert!(icloud_synced(Some(false), false, true));
+    }
+}

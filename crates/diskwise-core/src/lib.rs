@@ -38,6 +38,17 @@ pub fn snapshot(root: &Path, opts: ScanOptions, with_system: bool) -> std::io::R
         synced_roots,
     } = scan::scan(root, opts)?;
     let system = with_system.then(|| system::probe(&root.display().to_string()));
+    // Folders synced in ways the walk can't see (iCloud Desktop & Documents).
+    let mut synced_roots = synced_roots;
+    let display_root = platform::CURRENT.display_path(&root.display().to_string());
+    for folder in platform::synced_folders() {
+        let d = folder.display().to_string();
+        let under =
+            display_root == "/" || d == display_root || d.starts_with(&format!("{display_root}/"));
+        if under && !synced_roots.contains(&d) {
+            synced_roots.push(d);
+        }
+    }
     // Kernel and in-memory filesystems (/proc, /dev, /run, …) don't count as "not
     // scanned". Everything else does, including network and FUSE mounts.
     let mut skipped_mounts = skipped_mounts;

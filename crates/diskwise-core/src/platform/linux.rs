@@ -199,3 +199,8 @@ pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(Path::new(&home).join(".config/diskwise"))
 }
+
+/// Linux has no folders synced behind the file walk's back that we can see.
+pub(crate) fn synced_folders() -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
