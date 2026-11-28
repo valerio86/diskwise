@@ -122,6 +122,65 @@ impl Prefs {
     }
 }
 
+/// One remembered choice, as listed for the user to review or forget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remembered {
+    /// Pass to `Prefs::forget`.
+    pub key: String,
+    /// What it means, in a sentence.
+    pub text: String,
+}
+
+impl Prefs {
+    /// Everything saved, for showing (and undoing).
+    pub fn remembered(&self) -> Vec<Remembered> {
+        let mut out = Vec::new();
+        if self.prefer == Prefer::NewestCopy {
+            out.push(Remembered {
+                key: "prefer".into(),
+                text: "When nothing else decides, keep the newest copy (not the original).".into(),
+            });
+        }
+        for f in &self.intentional {
+            out.push(Remembered {
+                key: format!("intentional:{f}"),
+                text: format!("Duplicates in {f} are intentional: kept as they are."),
+            });
+        }
+        for o in &self.folder_order {
+            out.push(Remembered {
+                key: format!("order:{}\u{0}{}", o.prefer, o.over),
+                text: format!("Copies in {} are kept over copies in {}.", o.prefer, o.over),
+            });
+        }
+        for k in &self.keep {
+            out.push(Remembered {
+                key: format!("keep:{k}"),
+                text: format!("{k} is kept as it is."),
+            });
+        }
+        out
+    }
+
+    /// Forget one remembered choice. False if there was no such choice.
+    pub fn forget(&mut self, key: &str) -> bool {
+        let before = self.remembered().len();
+        if key == "prefer" {
+            self.prefer = Prefer::Original;
+        } else if let Some(f) = key.strip_prefix("intentional:") {
+            self.intentional.retain(|x| x != f);
+        } else if let Some(rest) = key.strip_prefix("order:")
+            && let Some((p, o)) = rest.split_once('\u{0}')
+        {
+            self.folder_order
+                .retain(|x| !(x.prefer == p && x.over == o));
+        } else if let Some(k) = key.strip_prefix("keep:") {
+            self.keep.retain(|x| x != k);
+        }
+        self.remembered().len() < before
+    }
+}
+
 /// The two folders to offer for "always prefer A over B" after the user picks
 /// `chosen` over `previous`: the innermost folders where their paths differ
 /// (`~/Projects/x/a.jpg` over `~/Downloads/a.jpg` → `~/Projects/x` over `~/Downloads`).
@@ -172,6 +231,24 @@ mod tests {
         p.add_folder_order("/Users/v/Downloads", "/Users/v/Projects");
         assert_eq!(p.folder_order.len(), 1);
         assert_eq!(p.order_score(b, &[a]), 1);
+    }
+
+    #[test]
+    fn list_and_forget() {
+        let mut p = Prefs {
+            prefer: Prefer::NewestCopy,
+            ..Default::default()
+        };
+        p.set_intentional("/Users/v/site", true);
+        p.add_folder_order("/Users/v/Projects", "/Users/v/Downloads");
+        p.set_kept("/Users/v/Downloads/x.pdf", true);
+        let all = p.remembered();
+        assert_eq!(all.len(), 4);
+        for r in &all {
+            assert!(p.forget(&r.key), "{}", r.key);
+        }
+        assert_eq!(p, Prefs::default());
+        assert!(!p.forget("keep:/nope"));
     }
 
     #[test]

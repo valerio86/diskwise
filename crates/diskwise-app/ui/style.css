@@ -420,6 +420,9 @@ button { font: inherit; color: inherit; }
 .dp-note { color: var(--caution); margin: 0; }
 .dp-controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .dp-controls .seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.remembered { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; min-width: 52ch; }
+.remembered li { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.remembered .r-text { overflow-wrap: anywhere; white-space: pre-wrap; }
 .folder-options { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 4px; }
 .folder-options label { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 6px; cursor: pointer; word-break: break-all; }
 .folder-options label:hover { background: var(--panel-2); }

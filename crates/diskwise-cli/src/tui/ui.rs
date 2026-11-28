@@ -491,6 +491,14 @@ fn draw_entry_details(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+/// `~` for the home folder wherever it appears in a sentence.
+fn tilde_all(text: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if home.len() > 1 => text.replace(&format!("{home}/"), "~/"),
+        _ => text.to_string(),
+    }
+}
+
 fn tilde(path: &str) -> String {
     match std::env::var("HOME") {
         Ok(home) if !home.is_empty() && path.starts_with(&home) => {
@@ -759,6 +767,7 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
                 ("space", "change"),
                 ("p", "keep this"),
                 ("i", "intentional"),
+                ("m", "remembered"),
                 ("d", "do it"),
                 ("⏎", "show"),
                 ("?", "help"),
@@ -818,6 +827,7 @@ fn draw_modal(f: &mut Frame, modal: &Modal) {
                     ),
                     row("i", "mark a folder's duplicates as intentional"),
                     row("d", "do what's chosen for the group (asks first)"),
+                    row("m", "what's remembered (x forgets a choice)"),
                     Line::from(""),
                     Line::from(vec![
                         Span::styled("● safe", safety_style(Safety::Safe)),
@@ -965,6 +975,32 @@ fn draw_modal(f: &mut Frame, modal: &Modal) {
             ]),
             th().accent,
         ),
+        Modal::Remembered { items, selected } => {
+            let mut lines = vec![
+                Line::from("Choices diskwise remembers about duplicates:"),
+                Line::from(""),
+            ];
+            for (i, r) in items.iter().enumerate() {
+                let pointer = if i == *selected { "❯ " } else { "  " };
+                let style = if i == *selected {
+                    Style::new().bold()
+                } else {
+                    Style::new()
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(pointer, accent().bold()),
+                    Span::styled(tilde_all(&r.text), style),
+                ]));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(vec![
+                key_pill("x", th().caution),
+                Span::raw(" forget     "),
+                key_pill("esc", th().muted),
+                Span::raw(" close"),
+            ]));
+            ("Remembered".to_string(), Text::from(lines), th().accent)
+        }
         Modal::ChooseFolder { options, selected } => {
             let mut lines = vec![
                 Line::from("Which folder's duplicates are intentional? Copies inside it will be"),

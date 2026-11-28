@@ -83,6 +83,8 @@ pub struct DupesView {
     pub groups: Vec<GroupView>,
     /// E.g. the saved choices couldn't be read.
     pub notice: Option<String>,
+    /// How many choices are remembered (listed by `dupe_remembered`).
+    pub remembered: usize,
 }
 
 /// What "Do it" would do for a group, or why it can't.
@@ -184,6 +186,7 @@ impl Session {
             kept,
             groups: self.dupe_groups.iter().map(group_view).collect(),
             notice: self.prefs_problem.clone(),
+            remembered: self.prefs.remembered().len(),
         }
     }
 
@@ -290,6 +293,20 @@ impl Session {
     pub fn dupe_mark_intentional(&mut self, folder: &str) -> Result<(), String> {
         self.prefs.set_intentional(folder, true);
         self.save_prefs()
+    }
+
+    pub fn dupe_remembered(&self) -> Vec<prefs::Remembered> {
+        self.prefs.remembered()
+    }
+
+    /// Forget one remembered choice (the caller checks duplicates again).
+    pub fn dupe_forget(&mut self, key: &str) -> Result<Vec<prefs::Remembered>, String> {
+        if let Some(problem) = &self.prefs_problem {
+            return Err(problem.clone());
+        }
+        self.prefs.forget(key);
+        self.save_prefs()?;
+        Ok(self.prefs.remembered())
     }
 
     pub fn dupe_plan(&self, id: &str) -> DupePlan {

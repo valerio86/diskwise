@@ -306,6 +306,25 @@ async fn dupe_mark_intentional(
 }
 
 #[tauri::command]
+async fn dupe_remembered(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<diskwise_core::dupes::prefs::Remembered>, String> {
+    with_session(&state, |s| s.dupe_remembered())
+}
+
+/// Forget a remembered choice, then check duplicates again.
+#[tauri::command]
+async fn dupe_forget(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    key: String,
+) -> Result<Vec<diskwise_core::dupes::prefs::Remembered>, String> {
+    let left = with_session(&state, |s| s.dupe_forget(&key))??;
+    check_dupes(&app, &state);
+    Ok(left)
+}
+
+#[tauri::command]
 async fn dupe_plan(state: State<'_, Arc<AppState>>, id: String) -> Result<DupePlan, String> {
     with_session(&state, |s| s.dupe_plan(&id))
 }
@@ -384,6 +403,8 @@ fn main() {
             dupe_prefer_folder,
             dupe_folder_options,
             dupe_mark_intentional,
+            dupe_remembered,
+            dupe_forget,
             dupe_plan,
             dupe_apply
         ])

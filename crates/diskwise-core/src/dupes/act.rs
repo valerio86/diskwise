@@ -513,6 +513,73 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    /// The real thing, on throwaway files: the system Trash (NSFileManager on
+    /// macOS) and real clones. Ignored because it puts files in the user's
+    /// Trash: `cargo test -p diskwise-core real_actions -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_actions_on_throwaway_files() {
+        let d = dir("real");
+        let a = content(21, 3 << 20);
+        let tag = format!("diskwise-test-{}", std::process::id());
+        write(&d.join("keep/a.bin"), &a);
+        write(&d.join(format!("copy/{tag}-file.bin")), &a);
+        write(&d.join("keep/P/x.bin"), &content(22, 2 << 20));
+        write(&d.join("keep/P/note.txt"), b"n");
+        write(
+            &d.join(format!("{tag}-folder/x.bin")),
+            &content(22, 2 << 20),
+        );
+        write(&d.join(format!("{tag}-folder/note.txt")), b"n");
+        write(&d.join("store/a.bin"), &a);
+        let mut snap = scan(&d);
+        let trash = |p: &Path| crate::actions::move_to_trash(p);
+
+        // A file and a folder to the real Trash.
+        for (keeper, copy, folder) in [
+            ("keep/a.bin", format!("copy/{tag}-file.bin"), false),
+            ("keep/P", format!("{tag}-folder"), true),
+        ] {
+            let t = target(&d, keeper, &copy, folder);
+            apply(&snap, &protection(), &t, How::Trash, &trash).unwrap();
+            record(&mut snap, &t, How::Trash);
+            assert!(!d.join(&copy).exists());
+            assert!(d.join(keeper).exists());
+        }
+        // Where the system put them (needs Full Disk Access to look on macOS).
+        let trash_dir = Path::new(&std::env::var("HOME").unwrap()).join(".Trash");
+        match fs::read_dir(&trash_dir) {
+            Ok(entries) => {
+                let found: Vec<_> = entries
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with(&tag))
+                    .map(|e| e.path())
+                    .collect();
+                println!("in the Trash: {found:?}");
+                assert_eq!(found.len(), 2);
+                for f in found {
+                    let _ = fs::remove_dir_all(&f).or_else(|_| fs::remove_file(&f));
+                }
+            }
+            Err(e) => println!(
+                "can't list {} ({e}); checked they're gone instead",
+                trash_dir.display()
+            ),
+        }
+
+        // A real store once.
+        if crate::platform::can_clone(&d) {
+            let t = target(&d, "keep/a.bin", "store/a.bin", false);
+            let done = apply(&snap, &protection(), &t, How::StoreOnce, &no_trash).unwrap();
+            assert_eq!(done.cloned, 1);
+            println!(
+                "store once: private size now {:?}",
+                private_size(&d.join("store/a.bin"))
+            );
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn refuses_when_no_longer_identical_or_changed() {
         let d = dir("refuse");

@@ -266,20 +266,38 @@ impl App {
         self.prefs.set_intentional(folder, true);
         self.save_prefs();
         self.start_dupes();
-        let file = self
-            .prefs_path
-            .as_ref()
-            .map(|p| {
-                format!(
-                    " (to undo, remove it from {})",
-                    super::tilde_path(&p.display().to_string())
-                )
-            })
-            .unwrap_or_default();
         self.status = Some(format!(
-            "Duplicates in {} are now kept as they are{file}.",
+            "Duplicates in {} are now kept as they are (m lists what's remembered, to undo).",
             super::tilde_path(folder)
         ));
+    }
+
+    /// Show what's remembered, to review or forget.
+    pub fn open_remembered(&mut self) {
+        let items = self.prefs.remembered();
+        if items.is_empty() {
+            self.status = Some("Nothing is remembered yet.".into());
+            return;
+        }
+        self.modal = Some(Modal::Remembered { items, selected: 0 });
+    }
+
+    /// Forget one remembered choice, then check duplicates again.
+    pub fn forget_remembered(&mut self, key: &str) {
+        if self.prefs_path.is_none() && !cfg!(test) {
+            self.status =
+                Some("Your saved choices couldn't be read, so they can't be changed here.".into());
+            return;
+        }
+        if self.prefs.forget(key) {
+            self.save_prefs();
+            self.start_dupes();
+        }
+        let items = self.prefs.remembered();
+        if !items.is_empty() {
+            self.modal = Some(Modal::Remembered { items, selected: 0 });
+        }
+        self.status = Some("Forgotten. Checking duplicates again…".into());
     }
 
     /// Ask to carry out the selected group's chosen actions.
@@ -527,6 +545,28 @@ mod tests {
             "{:?}",
             app.modal
         );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn remembered_choices_can_be_undone() {
+        let d = dir("remember");
+        let a: Vec<u8> = vec![9; 2 << 20];
+        write(&d.join("site/a.bin"), &a);
+        write(&d.join("site/x.txt"), b"x");
+        write(&d.join("other/a.bin"), &a);
+        let mut app = app_for(&d);
+        app.open_remembered();
+        assert!(app.modal.is_none(), "nothing remembered yet");
+        app.mark_intentional(&d.join("site").display().to_string());
+        app.open_remembered();
+        let Some(Modal::Remembered { items, .. }) = app.modal.take() else {
+            panic!("expected the list");
+        };
+        assert_eq!(items.len(), 1);
+        app.forget_remembered(&items[0].key);
+        assert!(app.prefs.remembered().is_empty());
+        assert!(app.modal.is_none());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

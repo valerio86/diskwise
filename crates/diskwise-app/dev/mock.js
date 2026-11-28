@@ -36,6 +36,11 @@
       return [1, 2, 3].map((n) => parts.slice(0, parts.length - n).join("/")).filter((p) => p.split("/").length > 3);
     },
     dupe_mark_intentional: () => null,
+    dupe_remembered: () => [
+      { key: "intentional:/Users/x/Development/stilson-road", text: "Duplicates in /Users/x/Development/stilson-road are intentional: kept as they are." },
+      { key: "order:a", text: "Copies in /Users/x/Projects/site are kept over copies in /Users/x/Downloads." },
+    ],
+    dupe_forget: () => [],
     dupe_plan: ({ id }) => {
       const g = F.dupes.groups.find((x) => x.id === id);
       const steps = g.copies
@@ -91,6 +96,11 @@
       const g = dupeGroup(state.dupe);
       if (q.get("dupeplan") && g) showDupePlan(g.id, await invoke("dupe_plan", { id: g.id }));
       if (q.get("intentional") && g) chooseIntentional(g.id, g.copies[1].path);
+      if (q.get("remembered")) {
+        F.dupes.remembered = 2;
+        renderDupes();
+        showRemembered();
+      }
       if (q.get("offer")) offerFolderOrder({ prefer: g.copies[0].path.replace(/\/[^/]+$/, ""), over: g.copies[1].path.replace(/\/[^/]+$/, "") });
     }, 150);
   });

@@ -77,6 +77,11 @@ pub enum Modal {
         options: Vec<String>,
         selected: usize,
     },
+    /// Saved duplicate choices, to review or forget.
+    Remembered {
+        items: Vec<diskwise_core::dupes::prefs::Remembered>,
+        selected: usize,
+    },
 }
 
 /// The suggestion that covers a path, directly or through an ancestor.

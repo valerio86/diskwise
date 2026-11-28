@@ -183,6 +183,25 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 }
                 _ => app.modal = Some(Modal::ChooseFolder { options, selected }),
             },
+            Modal::Remembered { items, selected } => match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.modal = Some(Modal::Remembered {
+                        selected: selected.saturating_sub(1),
+                        items,
+                    })
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    app.modal = Some(Modal::Remembered {
+                        selected: (selected + 1).min(items.len() - 1),
+                        items,
+                    })
+                }
+                KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace => {
+                    app.forget_remembered(&items[selected].key)
+                }
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('m') => {}
+                _ => app.modal = Some(Modal::Remembered { items, selected }),
+            },
             // Any key closes help and messages.
             Modal::Help | Modal::Message { .. } => {}
         }
@@ -195,6 +214,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Char(' ') => return app.cycle_action(),
             KeyCode::Char('p') => return app.make_keeper(),
             KeyCode::Char('i') => return app.request_intentional(),
+            KeyCode::Char('m') => return app.open_remembered(),
             _ => {}
         }
     }

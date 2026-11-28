@@ -759,11 +759,14 @@ function renderDupesTotals(progress) {
     d.notice ? h("p", { class: "warning", style: { flexBasis: "100%", margin: 0 } }, d.notice) : null,
     h("div", { class: "total" }, h("span", { class: "amount" }, bytes(d.reclaimable)), h("span", { class: "label" }, "reclaimable from duplicates")),
     h("div", { class: "total" }, h("span", { class: "amount" }, String(d.groups.length)), h("span", { class: "label" }, "groups of copies")),
-    d.kept || d.shared
+    d.kept || d.shared || d.remembered
       ? h(
-          "p",
+          "div",
           { class: "unreadable" },
           [d.kept ? `${d.kept} kept as they are by your choice.` : null, d.shared ? `${d.shared} already stored once (hard links or clones).` : null].filter(Boolean).join(" "),
+          d.remembered
+            ? h("div", {}, h("button", { type: "button", class: "link", onclick: showRemembered }, `${d.remembered} remembered ${d.remembered === 1 ? "choice" : "choices"}…`))
+            : null,
         )
       : null,
   );
@@ -946,6 +949,49 @@ async function chooseIntentional(id, path) {
       toast(String(e));
     }
   };
+  dialog.showModal();
+}
+
+async function showRemembered() {
+  const dialog = $("dialog");
+  const render = (items) => {
+    fill(
+      $("dialog-body"),
+      items.length
+        ? h(
+            "ul",
+            { class: "remembered" },
+            items.map((r) =>
+              h(
+                "li",
+                {},
+                h("span", { class: "r-text" }, r.text),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn",
+                    onclick: async (e) => {
+                      e.preventDefault();
+                      try {
+                        render(await invoke("dupe_forget", { key: r.key }));
+                      } catch (err) {
+                        toast(String(err));
+                      }
+                    },
+                  },
+                  "Forget",
+                ),
+              ),
+            ),
+          )
+        : h("p", { class: "empty" }, "Nothing is remembered."),
+    );
+  };
+  $("dialog-title").textContent = "Remembered choices";
+  render(await invoke("dupe_remembered"));
+  fill($("dialog-actions"), h("button", { class: "btn primary", value: "ok" }, "Done"));
+  dialog.onclose = null;
   dialog.showModal();
 }
 
