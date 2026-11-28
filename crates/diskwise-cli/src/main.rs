@@ -341,15 +341,16 @@ fn print_dupes(r: &diskwise_core::dupes::Report, top: usize) {
         (_, Some(Action::Keep)) => "kept",
         (_, Some(Action::Nothing) | None) => "",
     };
-    if r.groups.is_empty() && r.folders.is_empty() {
+    if r.groups.is_empty() && r.folders.is_empty() && r.near_folders.is_empty() {
         println!("No duplicates that would free space.");
     } else {
         let files: usize = r.groups.iter().map(|g| g.copies.len() - 1).sum();
         let folders: usize = r.folders.iter().map(|g| g.copies.len() - 1).sum();
         println!(
-            "{} reclaimable: {} extra folder copies, {} extra file copies.",
+            "{} reclaimable: {} extra folder copies, {} folders mostly the same as another, {} extra file copies.",
             human_bytes(r.reclaimable()),
             folders,
+            r.near_folders.len(),
             files
         );
         println!("The first path of each group is the suggested one to keep. For the others:");
@@ -357,7 +358,7 @@ fn print_dupes(r: &diskwise_core::dupes::Report, top: usize) {
             "  trash       a stray copy: next to it as \"copy\", \"(1)\", \"_1\", or left in Downloads"
         );
         println!(
-            "  store once  in doubt, something may refer to it: replace with a clone, so both"
+            "  store once  in doubt (or shared with a folder that's mostly the same): becomes a clone, so both"
         );
         println!("              paths keep working and the contents are stored once");
         println!("  review      in doubt, and a clone isn't possible here: your call\n");
@@ -382,6 +383,42 @@ fn print_dupes(r: &diskwise_core::dupes::Report, top: usize) {
                 r.folders.len() - top
             );
         }
+        println!();
+    }
+    if !r.near_folders.is_empty() {
+        println!("Mostly the same (the first stays as it is)");
+        for n in r.near_folders.iter().take(top) {
+            let what = if n.contained {
+                "partial copy: everything in the second is also in the first".to_string()
+            } else {
+                format!("{}% the same", n.permille / 10)
+            };
+            let action = n.copies.get(1).and_then(|c| c.action);
+            let mark = match action {
+                Some(Action::StoreOnce) => "store once",
+                Some(Action::Trash) => "trash",
+                Some(Action::Keep) => "kept",
+                Some(Action::Nothing) => "",
+                _ => "review",
+            };
+            println!("{:>9}  {what}", human_bytes(n.reclaimable));
+            println!("    {:>10}  {}/", "keep", n.a);
+            println!("    {mark:>10}  {}/", n.b);
+            if n.only_a_count + n.only_b_count > 0 {
+                println!(
+                    "                only in the first: {}, only in the second: {}{}",
+                    n.only_a_count,
+                    n.only_b_count,
+                    if n.moved > 0 {
+                        format!(", {} renamed or moved", n.moved)
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+        }
+    }
+    if !r.groups.is_empty() {
         println!("\nFiles");
     }
     for g in r.groups.iter().take(top) {
@@ -408,31 +445,6 @@ fn print_dupes(r: &diskwise_core::dupes::Report, top: usize) {
             "… and {} more groups (--top to see more).",
             r.groups.len() - top
         );
-    }
-    if !r.near_folders.is_empty() {
-        println!("\nMostly the same (they differ, so nothing is suggested; look at them yourself)");
-        for n in r.near_folders.iter().take(top) {
-            let what = if n.contained {
-                "partial copy: everything in the second is also in the first".to_string()
-            } else {
-                format!("{}% the same", n.permille / 10)
-            };
-            println!("{:>9}  {what}", human_bytes(n.same_bytes));
-            println!("           {}/", n.a);
-            println!("           {}/", n.b);
-            if n.only_a_count + n.only_b_count > 0 {
-                println!(
-                    "           only in the first: {}, only in the second: {}{}",
-                    n.only_a_count,
-                    n.only_b_count,
-                    if n.moved > 0 {
-                        format!(", {} renamed or moved", n.moved)
-                    } else {
-                        String::new()
-                    }
-                );
-            }
-        }
     }
     if !r.already_shared.is_empty() {
         println!(

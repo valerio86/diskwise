@@ -291,6 +291,7 @@ pub struct Report {
 impl Report {
     pub fn reclaimable(&self) -> u64 {
         self.folders.iter().map(|g| g.reclaimable).sum::<u64>()
+            + self.near_folders.iter().map(|n| n.reclaimable).sum::<u64>()
             + self.groups.iter().map(|g| g.reclaimable).sum::<u64>()
     }
 }
