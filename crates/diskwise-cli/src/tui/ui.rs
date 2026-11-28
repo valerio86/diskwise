@@ -631,7 +631,7 @@ fn draw_dupes(f: &mut Frame, app: &App, area: Rect) {
     let path_width = area
         .width
         .saturating_sub(9 + 9 + 18 + PLAN_WIDTH + 2 * 4 + 2) as usize;
-    if app.dupe_groups.is_empty() {
+    if app.dupe_rows() == 0 {
         let msg = match &app.dupe_state {
             DupeState::Ready { .. } => " No duplicates that would free space.",
             DupeState::Checking { .. } => " Checking …",
@@ -676,6 +676,28 @@ fn draw_dupes(f: &mut Frame, app: &App, area: Rect) {
                 Style::new()
             })
         })
+        .chain(app.dupe_near.iter().enumerate().map(|(j, n)| {
+            let i = app.dupe_groups.len() + j;
+            let what = if n.contained {
+                "partial copy".to_string()
+            } else {
+                format!("{}% the same", n.permille / 10)
+            };
+            Row::new(vec![
+                Cell::from(
+                    Line::from(Span::styled(human_bytes(n.same_bytes), muted())).right_aligned(),
+                ),
+                Cell::from("2 folders"),
+                Cell::from(Span::styled(what, muted())),
+                Cell::from(middle_ellipsis(&tilde(&n.b), path_width)),
+                Cell::from(Span::styled("differ: info only", muted())),
+            ])
+            .style(if i == app.dupe_sel {
+                th().selected()
+            } else {
+                Style::new()
+            })
+        }))
         .collect();
     let table = Table::new(
         rows,
@@ -691,7 +713,75 @@ fn draw_dupes(f: &mut Frame, app: &App, area: Rect) {
     f.render_stateful_widget(selection_table(table), area, &mut state);
 }
 
+fn draw_near_details(f: &mut Frame, app: &App, n: &diskwise_core::dupes::NearFolders, area: Rect) {
+    let title = if n.contained {
+        "Partial copy"
+    } else {
+        "Mostly the same"
+    };
+    let folder = |i: usize, label: &str, path: &str, size: u64, files: u64| {
+        let pointer = if app.copy_sel == i { "❯ " } else { "  " };
+        Line::from(vec![
+            Span::styled(pointer, accent().bold()),
+            Span::styled(format!("{label:<11}"), muted()),
+            Span::raw(format!("{}/", tilde(path))),
+            Span::styled(format!("  {} · {files} files", human_bytes(size)), muted()),
+        ])
+    };
+    let list = |names: &[String], count: u64| {
+        if count == 0 {
+            return "nothing".to_string();
+        }
+        let shown: Vec<String> = names.iter().take(3).cloned().collect();
+        let mut s = shown.join(", ");
+        if count > shown.len() as u64 {
+            s.push_str(&format!(" … ({count} in all)"));
+        }
+        s
+    };
+    let (la, lb) = if n.contained {
+        ("has it all", "partial")
+    } else {
+        ("folder", "folder")
+    };
+    let lines = vec![
+        folder(0, la, &n.a, n.size_a, n.files_a),
+        folder(1, lb, &n.b, n.size_b, n.files_b),
+        Line::from(Span::styled(
+            format!("  Only in the first: {}", list(&n.only_a, n.only_a_count)),
+            muted(),
+        )),
+        Line::from(Span::styled(
+            format!("  Only in the second: {}", list(&n.only_b, n.only_b_count)),
+            muted(),
+        )),
+        Line::from(Span::styled(
+            format!(
+                "  {}{}. They differ, so diskwise won't act on them: ⏎ shows one in Browse.",
+                if n.contained {
+                    format!(
+                        "Everything in the second is also in the first ({})",
+                        human_bytes(n.same_bytes)
+                    )
+                } else {
+                    format!("{} the same", human_bytes(n.same_bytes))
+                },
+                if n.moved > 0 {
+                    format!(", {} files renamed or moved", n.moved)
+                } else {
+                    String::new()
+                }
+            ),
+            muted(),
+        )),
+    ];
+    f.render_widget(Paragraph::new(lines).block(section(title)), area);
+}
+
 fn draw_dupe_details(f: &mut Frame, app: &App, area: Rect) {
+    if let Some(n) = app.selected_near() {
+        return draw_near_details(f, app, n, area);
+    }
     let block = section("Copies");
     let Some(g) = app.selected_group() else {
         f.render_widget(Paragraph::new("").block(block), area);
@@ -1195,6 +1285,12 @@ mod tests {
         show("dupes-copy", &app);
         app.request_dupe_actions();
         show("dupes-confirm", &app);
+        app.modal = None;
+        if !app.dupe_near.is_empty() {
+            app.dupe_sel = app.dupe_groups.len();
+            app.copy_sel = 0;
+            show("dupes-near", &app);
+        }
     }
 
     #[test]

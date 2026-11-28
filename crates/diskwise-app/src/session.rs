@@ -28,6 +28,7 @@ pub struct Session {
     // ── Duplicates ──
     dupe_status: DupeStatus,
     dupe_groups: Vec<GroupState>,
+    dupe_near: Vec<diskwise_core::dupes::NearFolders>,
     /// Bumped by every check, so a result that arrives after a newer check
     /// started (or after a rescan) is ignored.
     dupe_generation: u64,
@@ -189,6 +190,7 @@ impl Session {
             cleanable_below: HashMap::new(),
             dupe_status: DupeStatus::NotStarted,
             dupe_groups: Vec::new(),
+            dupe_near: Vec::new(),
             dupe_generation: 0,
             prefs: Default::default(),
             prefs_path: None,

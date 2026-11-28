@@ -130,10 +130,23 @@ impl App {
             .unwrap_or(0)
             .min(self.dupe_groups.len().saturating_sub(1));
         self.copy_sel = 0;
+        self.dupe_near = r.near_folders;
     }
 
     pub fn selected_group(&self) -> Option<&DupeGroup> {
         self.dupe_groups.get(self.dupe_sel)
+    }
+
+    /// The selected "mostly the same" pair (listed after the groups).
+    pub fn selected_near(&self) -> Option<&dupes::NearFolders> {
+        self.dupe_sel
+            .checked_sub(self.dupe_groups.len())
+            .and_then(|i| self.dupe_near.get(i))
+    }
+
+    /// Rows in the Duplicates list: groups, then "mostly the same" pairs.
+    pub fn dupe_rows(&self) -> usize {
+        self.dupe_groups.len() + self.dupe_near.len()
     }
 
     pub fn dupes_reclaimable(&self) -> u64 {
@@ -141,12 +154,15 @@ impl App {
     }
 
     pub fn move_dupe(&mut self, delta: isize) {
-        self.dupe_sel = step(self.dupe_sel, delta, self.dupe_groups.len());
+        self.dupe_sel = step(self.dupe_sel, delta, self.dupe_rows());
         self.copy_sel = 0;
     }
 
     pub fn move_copy(&mut self, delta: isize) {
-        let n = self.selected_group().map_or(0, |g| g.copies.len());
+        let n = match self.selected_near() {
+            Some(_) => 2,
+            None => self.selected_group().map_or(0, |g| g.copies.len()),
+        };
         self.copy_sel = step(self.copy_sel, delta, n);
     }
 
@@ -161,6 +177,9 @@ impl App {
     /// Change what happens to the selected copy: Trash → Store once (where
     /// possible) → Keep as is (remembered) → Trash …
     pub fn cycle_action(&mut self) {
+        if self.near_only_info() {
+            return;
+        }
         let (i, sel) = (self.copy_sel, self.dupe_sel);
         let Some(g) = self.dupe_groups.get(sel) else {
             return;
@@ -198,6 +217,9 @@ impl App {
     /// Keep the selected copy instead, and offer to remember the choice for
     /// the two folders involved.
     pub fn make_keeper(&mut self) {
+        if self.near_only_info() {
+            return;
+        }
         let (i, sel) = (self.copy_sel, self.dupe_sel);
         if i == 0 || sel >= self.dupe_groups.len() {
             return;
@@ -234,6 +256,9 @@ impl App {
 
     /// Ask which folder around the selected copy holds intentional duplicates.
     pub fn request_intentional(&mut self) {
+        if self.near_only_info() {
+            return;
+        }
         let Some(g) = self.selected_group() else {
             return;
         };
@@ -300,8 +325,23 @@ impl App {
         self.status = Some("Forgotten. Checking duplicates again…".into());
     }
 
+    /// Explain why nothing happens to a "mostly the same" pair.
+    fn near_only_info(&mut self) -> bool {
+        if self.selected_near().is_none() {
+            return false;
+        }
+        self.modal = Some(Modal::Message {
+            title: "These folders differ".into(),
+            body: "They're mostly the same, but not identical, so diskwise doesn't act on them. Press ⏎ to look at either in Browse, and keep, merge or move them yourself.".into(),
+        });
+        true
+    }
+
     /// Ask to carry out the selected group's chosen actions.
     pub fn request_dupe_actions(&mut self) {
+        if self.near_only_info() {
+            return;
+        }
         if !self.live {
             self.modal = Some(Modal::Message {
                 title: "Scan again first".into(),
@@ -400,10 +440,17 @@ impl App {
 
     /// Show the selected copy (or the nearest folder of it that's listed) in Browse.
     pub fn reveal_copy(&mut self) {
-        let Some(g) = self.selected_group() else {
-            return;
+        let path = match (self.selected_near(), self.selected_group()) {
+            (Some(n), _) => {
+                if self.copy_sel == 0 {
+                    n.a.clone()
+                } else {
+                    n.b.clone()
+                }
+            }
+            (None, Some(g)) => g.copies[self.copy_sel].path.clone(),
+            (None, None) => return,
         };
-        let path = g.copies[self.copy_sel].path.clone();
         let shown = std::iter::once(path.as_str())
             .chain(ancestors(&path))
             .find(|p| self.locate(p).is_some_and(|i| !i.is_empty()))

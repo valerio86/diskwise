@@ -409,6 +409,31 @@ fn print_dupes(r: &diskwise_core::dupes::Report, top: usize) {
             r.groups.len() - top
         );
     }
+    if !r.near_folders.is_empty() {
+        println!("\nMostly the same (they differ, so nothing is suggested; look at them yourself)");
+        for n in r.near_folders.iter().take(top) {
+            let what = if n.contained {
+                "partial copy: everything in the second is also in the first".to_string()
+            } else {
+                format!("{}% the same", n.permille / 10)
+            };
+            println!("{:>9}  {what}", human_bytes(n.same_bytes));
+            println!("           {}/", n.a);
+            println!("           {}/", n.b);
+            if n.only_a_count + n.only_b_count > 0 {
+                println!(
+                    "           only in the first: {}, only in the second: {}{}",
+                    n.only_a_count,
+                    n.only_b_count,
+                    if n.moved > 0 {
+                        format!(", {} renamed or moved", n.moved)
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+        }
+    }
     if !r.already_shared.is_empty() {
         println!(
             "\n{} more groups already share their storage (hard links, clones, or a filesystem snapshot), so deleting copies wouldn't free anything.",

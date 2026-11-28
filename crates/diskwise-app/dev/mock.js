@@ -93,6 +93,10 @@
         await refreshDupes();
         showDupe(F.dupes.groups[Number(q.get("dupe"))].id);
       }
+      if (q.get("near")) {
+        await refreshDupes();
+        showDupe(`near:${q.get("near")}`);
+      }
       const g = dupeGroup(state.dupe);
       if (q.get("dupeplan") && g) showDupePlan(g.id, await invoke("dupe_plan", { id: g.id }));
       if (q.get("intentional") && g) chooseIntentional(g.id, g.copies[1].path);

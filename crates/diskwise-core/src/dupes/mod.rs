@@ -37,7 +37,7 @@ pub mod act;
 mod folders;
 pub mod prefs;
 mod refs;
-pub use folders::FolderGroup;
+pub use folders::{FolderGroup, NearFolders};
 pub use prefs::Prefs;
 
 /// Files that mark a folder as kept in sync by a service: Dropbox, Syncthing,
@@ -276,6 +276,9 @@ pub struct Report {
     pub kept: Vec<Group>,
     #[serde(default)]
     pub kept_folders: Vec<FolderGroup>,
+    /// Folders that are mostly the same (information only: they differ).
+    #[serde(default)]
+    pub near_folders: Vec<NearFolders>,
     pub candidates: u64,
     /// Bytes read this run. Cached files still have their first and last 64 KiB
     /// read (to compare them with uncached ones), never the whole file.
@@ -439,9 +442,10 @@ pub fn find(
         synced: &snap.synced_roots,
         refs: Some((&ref_index, &protection)),
     };
-    let (folders, kept_folders) = folders::find(snap, &by_hash, &ctx, &protection);
-    report.folders = folders;
-    report.kept_folders = kept_folders;
+    let found = folders::find(snap, &by_hash, &ctx, &protection);
+    report.folders = found.groups;
+    report.kept_folders = found.kept;
+    report.near_folders = found.near;
     // Files inside an extra folder copy are covered by that folder, and files
     // inside a kept folder are kept (so the two never contradict each other).
     let kept: Vec<&str> = report

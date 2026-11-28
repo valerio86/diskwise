@@ -721,7 +721,8 @@ async function refreshDupes() {
     return;
   }
   const groups = state.dupes.groups;
-  if (!groups.some((g) => g.id === state.dupe)) state.dupe = groups[0]?.id ?? null;
+  const nearOk = state.dupe?.startsWith?.("near:") && Number(state.dupe.slice(5)) < (state.dupes.near?.length ?? 0);
+  if (!nearOk && !groups.some((g) => g.id === state.dupe)) state.dupe = groups[0]?.id ?? null;
   renderDupes();
 }
 
@@ -787,11 +788,21 @@ function renderDupes(progress) {
       h("span", { class: "sg-bar", "aria-hidden": "true" }, h("span", { class: "dp-fill", style: { width: `${(g.reclaimable / largest) * 100}%` } })),
     );
   const section = (title, gs) => (gs.length ? h("section", { class: "sg-group" }, h("h2", {}, title), gs.map(row)) : null);
+  const near = d?.near ?? [];
+  const nearRow = (n, i) =>
+    h(
+      "button",
+      { type: "button", class: "sg-row", "data-id": `near:${i}`, title: `${n.a}\n${n.b}`, "aria-current": state.dupe === `near:${i}` ? "true" : null, onclick: () => showDupe(`near:${i}`) },
+      h("span", { class: "sg-title" }, baseName(n.b), " ", h("span", { class: "dp-sub" }, n.contained ? "· partial copy" : `· ${Math.floor(n.permille / 10)}% the same`)),
+      h("span", { class: "sg-size" }, bytes(n.same_bytes)),
+      h("span", { class: "sg-explains" }, "Differ · information only"),
+    );
   fill(
     $("dp-list"),
-    d?.status === "ready" && !groups.length ? h("p", { class: "empty", style: { padding: "12px 10px" } }, "No duplicates that would free space.") : null,
+    d?.status === "ready" && !groups.length && !near.length ? h("p", { class: "empty", style: { padding: "12px 10px" } }, "No duplicates that would free space.") : null,
     section("Folders", groups.filter((g) => g.folder)),
     section("Files", groups.filter((g) => !g.folder)),
+    near.length ? h("section", { class: "sg-group" }, h("h2", {}, "Mostly the same"), near.map(nearRow)) : null,
   );
   renderDupeDetail();
 }
@@ -805,8 +816,45 @@ function showDupe(id) {
   renderDupeDetail();
 }
 
+function renderNearDetail(n) {
+  const list = (names, count) =>
+    count
+      ? h("ul", { class: "sd-items" }, names.map((p) => h("li", {}, h("span", { class: "dp-path", style: { gridColumn: "1 / -1" } }, p))), count > names.length ? h("li", {}, h("span", { class: "dp-sub" }, `… ${count} in all`)) : null)
+      : h("p", { class: "dp-explain" }, "Nothing.");
+  const folder = (label, path, size, files) =>
+    h(
+      "li",
+      { class: "dp-copy" },
+      h("div", { class: "dp-copy-head" }, h("span", { class: "dp-role" }, label), h("span", { class: "dp-path" }, `${path}/`), h("span", { class: "dp-frees" }, `${bytes(size)} · ${files.toLocaleString()} files`)),
+      h("div", { class: "dp-copy-body" }, h("div", { class: "dp-controls" }, h("button", { type: "button", class: "link", onclick: () => invoke("reveal", { path }).catch((e) => toast(String(e))) }, "Show in Finder"))),
+    );
+  fill(
+    $("dp-detail"),
+    h(
+      "header",
+      { class: "sd-head" },
+      h("p", { class: "sd-level" }, n.contained ? "Partial copy" : "Mostly the same", h("span", { class: "sd-meta" }, `${bytes(n.same_bytes)} the same${n.moved ? ` · ${n.moved} files renamed or moved` : ""}`)),
+      h("h1", {}, baseName(n.b)),
+    ),
+    h(
+      "p",
+      { class: "sd-why" },
+      n.contained
+        ? "Everything in the second folder is also in the first. They differ, so diskwise won't act on them: look at them and keep, merge or move them yourself."
+        : `These folders are ${Math.floor(n.permille / 10)}% the same, but not identical, so diskwise won't act on them. Look at what differs below.`,
+    ),
+    h("ul", { class: "dp-copies" }, folder(n.contained ? "Has it all" : "First", n.a, n.size_a, n.files_a), folder(n.contained ? "Partial" : "Second", n.b, n.size_b, n.files_b)),
+    h("section", { class: "sd-block" }, h("h2", {}, "Only in the first"), list(n.only_a, n.only_a_count)),
+    h("section", { class: "sd-block" }, h("h2", {}, "Only in the second"), list(n.only_b, n.only_b_count)),
+  );
+}
+
 function renderDupeDetail() {
   const pane = $("dp-detail");
+  if (state.dupe?.startsWith?.("near:")) {
+    const n = state.dupes?.near?.[Number(state.dupe.slice(5))];
+    if (n) return renderNearDetail(n);
+  }
   const g = dupeGroup(state.dupe);
   if (!g) {
     fill(pane, state.dupes?.status === "ready" ? h("p", { class: "empty" }, "Nothing selected.") : null);

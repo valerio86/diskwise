@@ -87,6 +87,8 @@ pub struct DupesView {
     pub notice: Option<String>,
     /// How many choices are remembered (listed by `dupe_remembered`).
     pub remembered: usize,
+    /// Folders that are mostly the same, or partial copies (information only).
+    pub near: Vec<dupes::NearFolders>,
 }
 
 /// What "Do it" would do for a group, or why it can't.
@@ -167,6 +169,7 @@ impl Session {
                 }
             })
             .collect();
+        self.dupe_near = r.near_folders.clone();
         self.dupe_status = DupeStatus::Ready {
             shared: r.already_shared.len(),
             kept: r.kept.len() + r.kept_folders.len(),
@@ -189,6 +192,7 @@ impl Session {
             groups: self.dupe_groups.iter().map(group_view).collect(),
             notice: self.prefs_problem.clone(),
             remembered: self.prefs.remembered().len(),
+            near: self.dupe_near.clone(),
         }
     }
 

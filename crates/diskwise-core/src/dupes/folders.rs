@@ -34,6 +34,50 @@ const MAX_ENTRIES: usize = 200_000;
 /// Totals from the scan may differ by Finder clutter; allow this much.
 const TOTALS_SLACK: f64 = 0.01;
 
+/// Folders that are mostly the same: a copy that drifted (renamed, added or
+/// removed a few files). Information only: they differ, so nothing is
+/// preselected; the user decides.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NearFolders {
+    /// Probably the original (by location and name), then the other.
+    pub a: String,
+    pub b: String,
+    pub size_a: u64,
+    pub size_b: u64,
+    pub files_a: u64,
+    pub files_b: u64,
+    /// Bytes of files with the same contents on both sides (wherever they are).
+    pub same_bytes: u64,
+    /// `same_bytes` per thousand of the larger side.
+    pub permille: u32,
+    /// Files whose contents are only on one side (first few, relative paths).
+    pub only_a: Vec<String>,
+    pub only_b: Vec<String>,
+    pub only_a_count: u64,
+    pub only_b_count: u64,
+    /// Files with the same contents but a different name or place.
+    pub moved: u64,
+    /// Everything in `b` is also in `a` (a partial copy), rather than the two
+    /// being mostly the same.
+    pub contained: bool,
+}
+
+/// What `find` found.
+pub(super) struct Found {
+    pub groups: Vec<FolderGroup>,
+    pub kept: Vec<FolderGroup>,
+    pub near: Vec<NearFolders>,
+}
+
+/// At least this share of bytes must match (per thousand).
+const NEAR_PERMILLE: u32 = 900;
+/// Not worth reporting below this (bytes of the larger side).
+const NEAR_MIN_SIZE: u64 = 10 << 20;
+/// Don't hash more than this per pair to compare them.
+const NEAR_MAX_HASH: u64 = 4 << 30;
+/// How many differing files to list per side.
+const NEAR_LIST: usize = 12;
+
 /// Folders with identical contents.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderGroup {
@@ -67,7 +111,7 @@ pub(super) fn find(
     by_hash: &HashMap<String, Vec<Live>>,
     ctx: &Ctx,
     protection: &Protection,
-) -> (Vec<FolderGroup>, Vec<FolderGroup>) {
+) -> Found {
     let root = snap.display_root();
     let known: HashMap<&str, &str> = by_hash
         .iter()
@@ -97,6 +141,8 @@ pub(super) fn find(
     let mut verified: HashSet<(String, String)> = HashSet::new();
     let mut summaries: HashMap<String, Summary> = HashMap::new();
     let mut pairs: Vec<(String, String)> = Vec::new();
+    // Pairs that aren't identical: maybe mostly the same (checked at the end).
+    let mut differing: Vec<(String, String)> = Vec::new();
     for (a, b) in candidates {
         if let (Some((pa, na)), Some((pb, nb))) = (a.rsplit_once('/'), b.rsplit_once('/'))
             && na == nb
@@ -107,6 +153,7 @@ pub(super) fn find(
             continue;
         }
         if !totals_match(snap, &a, &b) {
+            differing.push((a, b));
             continue;
         }
         if let Some((sa, sb)) = verify(snap, &a, &b, &known) {
@@ -114,6 +161,8 @@ pub(super) fn find(
             summaries.insert(b.clone(), sb);
             verified.insert((a.clone(), b.clone()));
             pairs.push((a, b));
+        } else {
+            differing.push((a, b));
         }
     }
 
@@ -211,7 +260,238 @@ pub(super) fn find(
             .cmp(&a.reclaimable)
             .then(a.copies[0].path.cmp(&b.copies[0].path))
     });
-    (out, kept_out)
+    let sizes: Vec<(&str, &str, u64)> = by_hash
+        .iter()
+        .filter(|(_, ls)| ls.len() > 1)
+        .flat_map(|(h, ls)| {
+            ls.iter()
+                .map(move |l| (l.file.path.as_str(), h.as_str(), l.file.size))
+        })
+        .collect();
+    let near = find_near(snap, differing, &known, &sizes, &extras);
+    Found {
+        groups: out,
+        kept: kept_out,
+        near,
+    }
+}
+
+/// Of the pairs that aren't identical, those that are mostly the same (or
+/// where one is a partial copy of the other), reported once at their top and
+/// with each folder in one pair only (its strongest).
+fn find_near(
+    snap: &Snapshot,
+    pairs: Vec<(String, String)>,
+    known: &HashMap<&str, &str>,
+    dupes: &[(&str, &str, u64)],
+    covered: &[String],
+) -> Vec<NearFolders> {
+    let under = |p: &str, f: &str| p == f || inside(p, f);
+    // A cheap estimate first, from large files already known to be duplicated:
+    // bytes under `a` whose contents also sit under `b`.
+    let estimate = |a: &str, b: &str| -> u64 {
+        let in_b: HashSet<&str> = dupes
+            .iter()
+            .filter(|f| under(f.0, b))
+            .map(|f| f.1)
+            .collect();
+        let mut seen = HashSet::new();
+        dupes
+            .iter()
+            .filter(|f| under(f.0, a) && in_b.contains(f.1) && seen.insert(f.0))
+            .map(|f| f.2)
+            .sum()
+    };
+    let mut scored: Vec<(usize, u64, String, String)> = pairs
+        .into_iter()
+        .filter_map(|(a, b)| {
+            if covered.iter().any(|c| under(&a, c) || under(&b, c)) {
+                return None;
+            }
+            let (na, nb) = (snap.node(&a)?, snap.node(&b)?);
+            if na.kind != NodeKind::Dir
+                || nb.kind != NodeKind::Dir
+                || na.incomplete
+                || nb.incomplete
+            {
+                return None;
+            }
+            let lo = na.logical.min(nb.logical);
+            if lo < NEAR_MIN_SIZE {
+                return None;
+            }
+            // Worth a full comparison only if at least half of the smaller
+            // side is already known to be on both.
+            let est = estimate(&a, &b);
+            (est * 2 >= lo).then(|| (depth(&a).min(depth(&b)), est, a, b))
+        })
+        .collect();
+    // Shallowest first (report the top); at one depth, the strongest first.
+    scored.sort_by(|x, y| x.0.cmp(&y.0).then(y.1.cmp(&x.1)).then(x.2.cmp(&y.2)));
+
+    let mut out: Vec<NearFolders> = Vec::new();
+    for (_, _, a, b) in scored {
+        let taken = out
+            .iter()
+            .any(|n| [&n.a, &n.b].iter().any(|f| under(&a, f) || under(&b, f)));
+        if taken {
+            continue;
+        }
+        if let Some(n) = compare(snap, &a, &b, known)
+            && (n.permille >= NEAR_PERMILLE || n.contained)
+        {
+            out.push(n);
+        }
+    }
+    out.sort_by(|x, y| y.same_bytes.cmp(&x.same_bytes).then(x.a.cmp(&y.a)));
+    out
+}
+
+/// Compare two folders by content, wherever files sit inside them.
+fn compare(snap: &Snapshot, a: &str, b: &str, known: &HashMap<&str, &str>) -> Option<NearFolders> {
+    let wa = walk(Path::new(&snap.real_path(a)))?;
+    let wb = walk(Path::new(&snap.real_path(b)))?;
+    // Version-control internals differ between any two checkouts: not counted.
+    let vcs = |rel: &str| rel.split('/').any(|c| matches!(c, ".git" | ".svn" | ".hg"));
+    let files = |w: &BTreeMap<String, Entry>| -> Vec<(String, u64, PathBuf)> {
+        w.iter()
+            .filter(|(rel, _)| !vcs(rel))
+            .filter_map(|(rel, e)| match e {
+                Entry::File { size, real } => Some((rel.clone(), *size, real.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let (fa, fb) = (files(&wa), files(&wb));
+    // Only files whose size is on both sides can match: hash just those.
+    let sizes_a: HashSet<u64> = fa.iter().map(|f| f.1).collect();
+    let sizes_b: HashSet<u64> = fb.iter().map(|f| f.1).collect();
+    let to_hash: u64 = fa
+        .iter()
+        .chain(&fb)
+        .filter(|f| sizes_a.contains(&f.1) && sizes_b.contains(&f.1))
+        .map(|f| f.1)
+        .sum();
+    if to_hash > NEAR_MAX_HASH {
+        return None;
+    }
+    let key =
+        |side: &str, f: &(String, u64, PathBuf), other: &HashSet<u64>| -> Option<(u64, String)> {
+            if !other.contains(&f.1) {
+                return None;
+            }
+            let display = format!("{side}/{}", f.0);
+            let h = match known.get(display.as_str()) {
+                Some(h) => h.to_string(),
+                None => full_hash(&f.2).ok()?,
+            };
+            Some((f.1, h))
+        };
+    let ka: Vec<Option<(u64, String)>> = fa.iter().map(|f| key(a, f, &sizes_b)).collect();
+    let kb: Vec<Option<(u64, String)>> = fb.iter().map(|f| key(b, f, &sizes_a)).collect();
+    let mut count_b: HashMap<&(u64, String), u64> = HashMap::new();
+    for k in kb.iter().flatten() {
+        *count_b.entry(k).or_default() += 1;
+    }
+    let rel_b: HashMap<&str, &Option<(u64, String)>> =
+        fb.iter().map(|f| f.0.as_str()).zip(kb.iter()).collect();
+    let (mut same, mut moved) = (0u64, 0u64);
+    let mut only_a = Vec::new();
+    let mut only_a_count = 0;
+    for (f, k) in fa.iter().zip(&ka) {
+        let matched = k
+            .as_ref()
+            .and_then(|k| count_b.get_mut(k))
+            .filter(|n| **n > 0);
+        match matched {
+            Some(n) => {
+                *n -= 1;
+                same += f.1;
+                if rel_b
+                    .get(f.0.as_str())
+                    .is_none_or(|kb| kb.as_ref() != k.as_ref())
+                {
+                    moved += 1;
+                }
+            }
+            None => {
+                only_a_count += 1;
+                if only_a.len() < NEAR_LIST {
+                    only_a.push(f.0.clone());
+                }
+            }
+        }
+    }
+    // What's left in count_b is only on b's side.
+    let mut left = count_b;
+    let mut only_b = Vec::new();
+    let mut only_b_count = 0;
+    for (f, k) in fb.iter().zip(&kb) {
+        let still = k.as_ref().and_then(|k| left.get_mut(k)).filter(|n| **n > 0);
+        match still {
+            Some(n) => {
+                *n -= 1;
+                only_b_count += 1;
+                if only_b.len() < NEAR_LIST {
+                    only_b.push(f.0.clone());
+                }
+            }
+            None if k.is_none() => {
+                only_b_count += 1;
+                if only_b.len() < NEAR_LIST {
+                    only_b.push(f.0.clone());
+                }
+            }
+            None => {}
+        }
+    }
+    let (size_a, size_b): (u64, u64) = (fa.iter().map(|f| f.1).sum(), fb.iter().map(|f| f.1).sum());
+    let permille = (same as u128 * 1000 / size_a.max(size_b).max(1) as u128) as u32;
+    // A partial copy: everything on one side is also on the other (and it's
+    // big enough to matter). The fuller side goes first.
+    let a_in_b = only_a_count == 0 && size_a >= NEAR_MIN_SIZE && size_a < size_b;
+    let b_in_a = only_b_count == 0 && size_b >= NEAR_MIN_SIZE && size_b <= size_a;
+    // (Nearly identical pairs are "mostly the same", whichever has a file more.)
+    let contained = (a_in_b || b_in_a) && permille < NEAR_PERMILLE;
+    // Otherwise the likelier original first.
+    let swap = if contained {
+        a_in_b && !b_in_a
+    } else {
+        (super::copy_penalty(b), b) < (super::copy_penalty(a), a)
+    };
+    let n = NearFolders {
+        a: a.to_string(),
+        b: b.to_string(),
+        size_a,
+        size_b,
+        files_a: fa.len() as u64,
+        files_b: fb.len() as u64,
+        same_bytes: same,
+        permille,
+        only_a,
+        only_b,
+        only_a_count,
+        only_b_count,
+        moved,
+        contained,
+    };
+    Some(if swap {
+        NearFolders {
+            a: n.b,
+            b: n.a,
+            size_a: n.size_b,
+            size_b: n.size_a,
+            files_a: n.files_b,
+            files_b: n.files_a,
+            only_a: n.only_b,
+            only_b: n.only_a,
+            only_a_count: n.only_b_count,
+            only_b_count: n.only_a_count,
+            ..n
+        }
+    } else {
+        n
+    })
 }
 
 /// Step up from two identical files, recording each pair of folders whose
@@ -551,6 +831,69 @@ mod tests {
             "{:?}",
             g.copies
         );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_drifted_copy_is_reported_as_mostly_the_same() {
+        let d = dir("near");
+        // The original, and a copy where a subfolder was renamed and a note added.
+        let big = |seed: u8| content(seed, 4 << 20);
+        for (base, sub) in [
+            ("Documents/FLC", "Poor work"),
+            ("Downloads/FLC", "Poor - work"),
+        ] {
+            write(&d.join(format!("{base}/Photos/{sub}/a.mov")), &big(1));
+            write(&d.join(format!("{base}/Photos/{sub}/b.mov")), &big(2));
+            write(&d.join(format!("{base}/Comms/c.pdf")), &big(3));
+        }
+        write(
+            &d.join("Downloads/FLC/Comms/extra.txt"),
+            b"only in the copy",
+        );
+        // Something else in each parent, so the parents aren't the top pair.
+        write(&d.join("Documents/own.bin"), &big(7));
+        write(&d.join("Downloads/own.bin"), &big(8));
+        let r = find_dupes(&scan(&d), None, None, &super::super::Prefs::default());
+        assert_eq!(r.near_folders.len(), 1, "{:?}", r.near_folders);
+        let n = &r.near_folders[0];
+        assert!(
+            n.a.ends_with("/Documents/FLC") && n.b.ends_with("/Downloads/FLC"),
+            "{n:?}"
+        );
+        assert!(n.permille >= 990, "{}", n.permille);
+        assert_eq!(n.only_b, vec!["Comms/extra.txt".to_string()]);
+        assert!(n.only_a.is_empty());
+        assert_eq!(n.moved, 2, "the two files in the renamed folder");
+        assert!(!n.contained);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_partial_copy_is_reported_as_contained() {
+        let d = dir("partial");
+        let big = |seed: u8| content(seed, 4 << 20);
+        for i in 0..5u8 {
+            write(&d.join(format!("Documents/P/photo{i}.mov")), &big(10 + i));
+        }
+        write(&d.join("Documents/P/.git/HEAD"), b"ref: main");
+        // Only three of the five, one of them renamed.
+        write(&d.join("Downloads/P/photo0.mov"), &big(10));
+        write(&d.join("Downloads/P/photo1.mov"), &big(11));
+        write(&d.join("Downloads/P/renamed.mov"), &big(12));
+        write(&d.join("Downloads/P/.git/HEAD"), b"ref: other");
+        write(&d.join("Documents/own.bin"), &big(30));
+        write(&d.join("Downloads/own.bin"), &big(31));
+        let r = find_dupes(&scan(&d), None, None, &super::super::Prefs::default());
+        assert_eq!(r.near_folders.len(), 1, "{:?}", r.near_folders);
+        let n = &r.near_folders[0];
+        assert!(n.contained);
+        assert!(
+            n.a.ends_with("/Documents/P") && n.b.ends_with("/Downloads/P"),
+            "{n:?}"
+        );
+        assert_eq!(n.only_b_count, 0, "git internals don't count: {n:?}");
+        assert_eq!(n.only_a_count, 2);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
