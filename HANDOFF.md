@@ -289,14 +289,51 @@ Still open:
 - A hands-on click-through of the TUI and desktop Duplicates (Trash, store
   once, keep this one instead, intentional, forget).
 
-### 4.3 later: older versions, growth
+### 4.3 next: older versions, cold data, growth
 
-- Older versions: names that match after normalising (`_v2`, `-final`, dates,
-  `(1)`), same type, different mtimes; installers of one product at several
-  versions. Always "review" ("keep the newest" is a guess).
-- Cold data (large, untouched for 2+ years) as an archive suggestion.
-- Growth between snapshots ("what grew since last time"): also on the server
-  wish list.
+Scope (agreed with the user 2026-11-26; details still to decide with them):
+- **Older versions**: files that are versions of one another, not copies:
+  names that match after normalising (`_v2`, `-final`, `final2`, dates,
+  `(1)`, ` copy`), same type, different contents and times; installers of
+  one product at several versions (`Foo-3.1.dmg`, `Foo-3.4.dmg`). Suggest
+  keeping the newest; the rest are **review** (never preselected Trash:
+  "newest is the one you want" is a guess, an old version may be the only
+  copy of something).
+- **Cold data**: large and untouched for 2+ years, as an archive
+  suggestion. **Suggest only**: no archive action yet (an "archive to
+  another volume" action may come later; it breaks the "only ever the
+  Trash" model, so it needs its own design).
+- **Growth between snapshots** ("what grew since last time"): needs saved
+  snapshots to compare (where to keep them, how many, how big); also on the
+  server wish list (scheduled scans).
+
+How the user likes to work (from 4.1/4.2, worth keeping):
+- **Show concrete examples from their own disk before settling a policy**
+  (they decided the Downloads rule and "mostly the same" actions that way).
+  Run the candidate logic on ~ and show grouped real cases first.
+- **As little input as possible**: work on the whole home folder by
+  default, preselect a sensible action, always let them override, remember
+  overrides (`dupes::Prefs`, `Choices`), and make remembered choices
+  undoable in the UI.
+- Prefer actions that can't lose anything (store once over Trash when in
+  doubt); Trash only for clear cases, checked again right before acting.
+
+Pieces to reuse:
+- `dupes::refs` (links / catalogs that refer to a path), `dupes::prefs`
+  (saved choices + remembered/forget), `dupes::Choices` (session choices
+  re-applied after re-checks), `dupes::act` (check-then-act, `record` to
+  keep the snapshot in step, `forget`), `Snapshot::large_files` (1 MiB+
+  files in people's own folders: note it only keeps *size-colliding* files,
+  so versions (different sizes) need the scan to collect more, e.g. by name
+  pattern, or a separate list).
+- UI pattern: both UIs have a background check with progress, a list +
+  detail per group, per-item actions cycled with space / a segmented
+  control, a confirmation that lists exact paths, and a re-check afterwards.
+  Decide with the user whether versions/cold data join the Duplicates tab
+  (e.g. as more sections) or get their own.
+- Visual QA: TUI `render_real_snapshot` + `dev/cells2png.py`; desktop
+  `dev/preview.sh` (fixture includes the duplicates view).
+- Run `/code-review` after each step: every review so far found real bugs.
 
 ## Phase 5 plan: explain what no rule recognises
 
