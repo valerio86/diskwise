@@ -62,9 +62,10 @@ at a time; the Linux link explains itself.
 
 **On the user's Mac:** diskwise v0.2.0 installed via install.sh (`~/.local/bin`,
 `~/Applications/diskwise.app`), daily snapshots job installed (its last run
-had no Full Disk Access when last checked). Ollama + `qwen2.5:7b` kept on
-purpose (not started automatically; `ollama serve` to use it); the AI feature
-is turned off in their settings. Test tooling was removed (see "Test-machine
+had no Full Disk Access when last checked). Ollama is still installed
+(Homebrew) but has **no models** (qwen2.5:7b removed at the user's request);
+the AI feature is turned off in their settings. To test explanations again:
+`ollama serve`, `ollama pull qwen2.5:7b`. Test tooling was removed (see "Test-machine
 cleanup"). Reinstall `tauri-cli` only if a local app bundle is needed (CI
 builds the releases).
 
@@ -269,9 +270,10 @@ Not done: arm64 Linux app.
 
 ## Test-machine cleanup: done (2026-11-29)
 
-Removed at the user's request: `llama3.2:3b`, `tauri-cli`, the explanation
-cache and unpacked Apple helpers, the hand-run Ollama server. **Kept on
-purpose:** Ollama and `qwen2.5:7b`.
+Removed at the user's request: `llama3.2:3b`, then `qwen2.5:7b`, `tauri-cli`,
+the explanation cache and unpacked Apple helpers, the hand-run Ollama
+server. Ollama itself is still installed (no models); `brew uninstall
+ollama` if the user wants it gone too.
 
 ## Where things stand
 
