@@ -414,6 +414,22 @@ async fn overtime_keep(
     Ok(())
 }
 
+/// Whether this app can read what Full Disk Access guards (`None`: can't
+/// tell, e.g. on Linux).
+#[tauri::command]
+async fn full_disk_access() -> Option<bool> {
+    diskwise_core::access::granted()
+}
+
+/// Open System Settings at Full Disk Access, with this app shown in Finder,
+/// ready to drag into the list (macOS never lets an app grant it itself).
+#[tauri::command]
+async fn open_full_disk_access() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Couldn't find this app: {e}"))?;
+    let app = diskwise_core::access::bundle_of(&exe).unwrap_or(exe);
+    diskwise_core::access::open_settings(Some(&app))
+}
+
 #[tauri::command]
 async fn ai_view(state: State<'_, Arc<AppState>>) -> Result<session::ai::AiView, String> {
     with_session(&state, |s| s.ai_view())
@@ -546,6 +562,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             start_scan,
             ai_view,
+            full_disk_access,
+            open_full_disk_access,
             summary,
             view,
             plan_path,

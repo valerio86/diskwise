@@ -35,7 +35,13 @@ It downloads the latest release for your machine, checks its SHA-256, and puts
 `DISKWISE_VERSION=v0.2.0` for a given release). No sudo, nothing else changed.
 Linux builds are static, so they run on any distribution. Archives for each
 platform are also on the [releases page](https://github.com/valerio86/diskwise/releases).
-On macOS, give your terminal app Full Disk Access to see everything.
+On macOS, diskwise needs **Full Disk Access** to see everything. macOS only
+lets you grant it yourself, so diskwise gets you there: the installer offers to
+open System Settings at Full Disk Access with the right app shown in Finder,
+ready to drag into the list; `diskwise access` checks it (for your terminal,
+the daily snapshots job and the app) and `diskwise access --open` opens that
+page any time; the desktop app walks you through it on first launch and
+notices when it's done.
 
 **The desktop app (macOS)**: add `--app` to put it in `~/Applications` too:
 

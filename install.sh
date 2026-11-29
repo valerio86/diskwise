@@ -121,9 +121,67 @@ elif [ "$app" = yes ]; then
   rm -rf "$apps/diskwise.app"
   mv "$tmp/app/diskwise.app" "$apps/diskwise.app"
   say "Installed the desktop app to $apps/diskwise.app"
-  say "To see everything, give it Full Disk Access (System Settings → Privacy & Security → Full Disk Access)."
-  say "The app isn't notarised: after an update, macOS may ask for that permission again."
+  say "The app isn't notarised: after an update, macOS may ask for Full Disk Access again."
 elif [ "$os" = apple-darwin ]; then
-  say "To see everything, give your terminal app Full Disk Access (System Settings → Privacy & Security)."
   say "Want the desktop app too? Run this again with: sh -s -- --app"
+fi
+
+# Full Disk Access (macOS): only the person can grant it, so open the right
+# page of System Settings and show what to add in Finder, ready to drag in.
+if [ "$os" = apple-darwin ]; then
+  settings="x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"
+  # The app this script runs in (macOS passes its bundle id down).
+  term_app=""
+  case "${__CFBundleIdentifier:-}" in
+    "" | *[!A-Za-z0-9._-]*) ;;
+    *) term_app="$(osascript -e "POSIX path of (path to application id \"$__CFBundleIdentifier\")" 2>/dev/null || true)" ;;
+  esac
+  term_name="$(basename "${term_app%/}" .app 2>/dev/null)"
+  [ -n "$term_name" ] || term_name="your terminal app"
+  # Already granted to this terminal (and no app to add)? Nothing to ask.
+  granted=""
+  for probe in Library/Safari Library/Mail Library/Messages; do
+    [ -d "$HOME/$probe" ] || continue
+    if ls "$HOME/$probe" >/dev/null 2>&1; then granted=yes; else granted=no; fi
+    break
+  done
+  if [ "$app" = yes ]; then
+    what="$apps/diskwise.app"
+    say ""
+    say "diskwise needs Full Disk Access to see everything: add diskwise (and $term_name, for the command line)"
+    say "in System Settings → Privacy & Security → Full Disk Access."
+  else
+    what="${term_app%/}"
+    say ""
+    say "diskwise needs Full Disk Access to see everything: add $term_name"
+    say "in System Settings → Privacy & Security → Full Disk Access."
+  fi
+  answer=n
+  # Ask only when there's a terminal to ask in (curl | sh reads the script
+  # from stdin, so the answer comes from /dev/tty); opening it is the test.
+  if [ "$app" = no ] && [ "$granted" = yes ]; then
+    say "($term_name already has it.)"
+    answer=skip
+  elif (: </dev/tty >/dev/tty) 2>/dev/null; then
+    if [ -n "$what" ]; then
+      printf 'Open that page now, with %s shown in Finder to drag in? [Y/n] ' "$(basename "$what")" >/dev/tty
+    else
+      printf 'Open that page now? [Y/n] ' >/dev/tty
+    fi
+    read -r answer </dev/tty || answer=n
+    [ -n "$answer" ] || answer=y
+  fi
+  case "$answer" in
+    [Yy]*)
+      open "$settings" 2>/dev/null || open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" || true
+      if [ -n "$what" ] && [ -e "$what" ]; then
+        open -R "$what" || true
+        say "Drag it from Finder into the list (or turn its switch on). Then reopen $term_name;"
+      else
+        say "Add $term_name with the + button there (or turn its switch on). Then reopen it;"
+      fi
+      say "\`diskwise access\` checks it any time." ;;
+    skip) ;;
+    *) say "Later: \`diskwise access --open\` opens that page and shows what to add." ;;
+  esac
 fi

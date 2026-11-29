@@ -196,7 +196,125 @@ listening.push(listen("scan-done", async (done) => {
   refreshOverTime();
   await navigate(state.summary.root);
   setTab("suggestions");
+  checkAccess();
 }));
+
+// ── Full Disk Access (macOS) ───────────────────────────────────────────────
+// Only the person can grant it; diskwise opens the right page, shows itself
+// in Finder to drag in, and notices when it's done.
+
+let accessTimer;
+
+/** After a scan: offer help if access is missing (unless put off), or always when asked. */
+async function checkAccess(asked = false) {
+  let granted;
+  try {
+    granted = await invoke("full_disk_access");
+  } catch {
+    return;
+  }
+  if (granted === true) {
+    if (asked) toast("diskwise already has Full Disk Access.");
+    return;
+  }
+  if (granted === null && asked) {
+    toast("Full Disk Access is a macOS setting. On Linux, run diskwise as a user who can read those folders.");
+    return;
+  }
+  if (granted === false && (asked || !localStorage.getItem("fda-later"))) showAccessDialog();
+}
+
+function showAccessDialog() {
+  const dialog = $("dialog");
+  // Never take over another dialog (a confirmation in progress).
+  if (dialog.open) return;
+  $("dialog-title").textContent = "Let diskwise see your whole disk";
+  fill(
+    $("dialog-body"),
+    h("p", {}, "macOS hides some folders (Mail, Messages, other apps' data) until you allow it, so the totals come out short. diskwise only reads sizes and names; nothing leaves your Mac."),
+    h(
+      "ol",
+      { class: "fda-steps" },
+      h("li", {}, "Click Open Privacy settings: System Settings opens at Full Disk Access, and Finder shows diskwise."),
+      h("li", {}, "Drag diskwise from Finder into the list (or turn its switch on if it's already there)."),
+      h("li", {}, "Come back here: diskwise notices, and offers to scan again."),
+    ),
+    h("p", { class: "fda-wait", id: "fda-wait" }),
+  );
+  fill(
+    $("dialog-actions"),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "btn",
+        onclick: () => {
+          localStorage.setItem("fda-later", "1");
+          dialog.close();
+        },
+      },
+      "Not now",
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "btn primary",
+        onclick: async () => {
+          try {
+            await invoke("open_full_disk_access");
+          } catch (e) {
+            toast(String(e));
+          }
+          waitForAccess();
+        },
+      },
+      "Open Privacy settings",
+    ),
+  );
+  dialog.onclose = () => clearTimeout(accessTimer);
+  dialog.returnValue = "";
+  if (!dialog.open) dialog.showModal();
+}
+
+function waitForAccess() {
+  $("fda-wait").textContent = "Waiting for permission… If nothing happens after you've added it, quit and reopen diskwise.";
+  clearTimeout(accessTimer);
+  // One check at a time: the next is scheduled only after this one answers.
+  const tick = async () => {
+    let granted = null;
+    try {
+      granted = await invoke("full_disk_access");
+    } catch {
+      // Ask again next time.
+    }
+    if (!$("dialog").open) return;
+    if (granted !== true) {
+      accessTimer = setTimeout(tick, 3000);
+      return;
+    }
+    localStorage.removeItem("fda-later");
+    $("dialog-title").textContent = "Full Disk Access is on";
+    fill($("dialog-body"), h("p", {}, "diskwise can see everything now. Scan again to include the folders it couldn't read before."));
+    fill(
+      $("dialog-actions"),
+      h("button", { type: "button", class: "btn", onclick: () => $("dialog").close() }, "Later"),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "btn primary",
+          onclick: () => {
+            $("dialog").close();
+            $("rescan").click();
+          },
+        },
+        "Scan again",
+      ),
+    );
+  };
+  accessTimer = setTimeout(tick, 3000);
+}
 
 $("rescan").addEventListener("click", () => {
   showScanning("Starting the scan…");
@@ -262,7 +380,13 @@ function renderSuggestions() {
       ? null
       : h("p", { class: "unreadable" }, "This is a saved scan, so nothing can be moved to the Trash from it. Scan again to act on it."),
     s.unreadable
-      ? h("p", { class: "unreadable" }, `${s.unreadable.toLocaleString()} folders couldn't be read. Give diskwise Full Disk Access to include them.`)
+      ? h(
+          "p",
+          { class: "unreadable" },
+          `${s.unreadable.toLocaleString()} folders couldn't be read. `,
+          h("button", { type: "button", class: "link", onclick: () => checkAccess(true) }, "Give diskwise Full Disk Access"),
+          " to include them.",
+        )
       : null,
     overTimeLines(),
   );

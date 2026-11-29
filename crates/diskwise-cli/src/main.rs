@@ -250,6 +250,15 @@ enum Command {
         #[command(subcommand)]
         action: ScheduleCmd,
     },
+    /// macOS: check Full Disk Access (for this terminal, the daily job and
+    /// the desktop app) and open the right page of System Settings to grant
+    /// it. macOS only lets you grant it yourself; this gets you there.
+    Access {
+        /// Open System Settings at Full Disk Access, with the app to add
+        /// shown in Finder, ready to drag into the list.
+        #[arg(long)]
+        open: bool,
+    },
     /// List the rules in effect.
     Rules {
         /// Your own rules file (TOML), listed first.
@@ -442,6 +451,7 @@ fn main() -> Result<()> {
                 )?;
             }
         }
+        Command::Access { open } => access(open)?,
         Command::Tui {
             path,
             from,
@@ -710,6 +720,125 @@ fn load_settings() -> diskwise_core::settings::Settings {
         }
         None => Settings::default(),
     }
+}
+
+fn access(open: bool) -> Result<()> {
+    use diskwise_core::access;
+    if platform::CURRENT.os != "macos" {
+        println!(
+            "Full Disk Access is a macOS setting; on Linux, run diskwise as a user who can read what you want to see (or with sudo)."
+        );
+        return Ok(());
+    }
+    let terminal = access::launched_from();
+    let term_name = terminal
+        .as_ref()
+        .map_or("your terminal app".to_string(), |(n, _)| n.clone());
+    let mark = |g: Option<bool>| match g {
+        Some(true) => "✓ granted",
+        Some(false) => "✗ not granted",
+        None => "? can't tell",
+    };
+    let here = access::granted();
+    println!("Full Disk Access");
+    println!("  {term_name} (this command line): {}", mark(here));
+    let sched = diskwise_core::schedule::status();
+    let mut job_missing: Option<PathBuf> = None;
+    if sched.installed {
+        let last = sched.last.as_ref().and_then(|r| r.full_disk_access);
+        if last == Some(false) {
+            // The app's job runs the binary inside the bundle: add the app.
+            job_missing = sched
+                .program
+                .as_deref()
+                .map(PathBuf::from)
+                .map(|p| access::bundle_of(&p).unwrap_or(p));
+        }
+        println!(
+            "  Daily snapshots ({}): {}",
+            sched.program.as_deref().unwrap_or("?"),
+            match last {
+                None => "checked on its next run".into(),
+                g => format!("{} (last run)", mark(g)),
+            }
+        );
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let app = Path::new(&home).join("Applications/diskwise.app");
+    let app = if app.exists() {
+        Some(app)
+    } else {
+        Some(PathBuf::from("/Applications/diskwise.app")).filter(|p| p.exists())
+    };
+    if let Some(a) = &app {
+        println!(
+            "  Desktop app ({}): it checks when it opens, and walks you through it",
+            a.display()
+        );
+    }
+    println!();
+    if here == Some(true) && job_missing.is_none() && !open {
+        println!("Nothing to do for the command line.");
+        return Ok(());
+    }
+    if open {
+        // What to drag in first: this terminal, else the daily job's
+        // program, else the desktop app.
+        // What to drag in first: this terminal, else the daily job's
+        // program, else the desktop app. If the command line lacks access
+        // but its terminal can't be identified, nothing else would fix it:
+        // show nothing rather than the wrong app.
+        let terminal_unknown = here != Some(true) && terminal.is_none();
+        let show = if terminal_unknown {
+            None
+        } else {
+            terminal
+                .as_ref()
+                .map(|(_, p)| p.as_path())
+                .filter(|_| here != Some(true))
+                .or(job_missing.as_deref())
+                .or(app.as_deref())
+        };
+        access::open_settings(show).map_err(anyhow::Error::msg)?;
+        println!(
+            "Opened System Settings at Full Disk Access{}.",
+            match show {
+                Some(p) => format!(", and {} in Finder", p.display()),
+                None => String::new(),
+            }
+        );
+        if terminal_unknown {
+            println!(
+                "Add the app you run diskwise in (Terminal, iTerm, …) with the + button there."
+            );
+        } else {
+            println!(
+                "Drag it from Finder into the list (or turn its switch on if it's already there)."
+            );
+        }
+        println!("Then quit and reopen {term_name}, and run `diskwise access` again to check.");
+        if job_missing.is_some() && here != Some(true) {
+            println!(
+                "The daily snapshots program needs it too: once you've reopened the terminal, run `diskwise access --open` again to add it."
+            );
+        }
+    } else {
+        if here != Some(true) {
+            println!(
+                "To grant it: System Settings → Privacy & Security → Full Disk Access, then add {term_name}."
+            );
+        }
+        if let Some(p) = &job_missing {
+            println!(
+                "The daily snapshots program needs it too: add {}.",
+                p.display()
+            );
+        }
+        println!(
+            "`diskwise access --open` opens that page and shows what to add in Finder, ready to drag in."
+        );
+    }
+    Ok(())
 }
 
 fn schedule(action: ScheduleCmd) -> Result<()> {

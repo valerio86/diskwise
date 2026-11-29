@@ -72,6 +72,8 @@
     },
     trash: ({ paths }) => ({ moved: paths.length, bytes: 0, failures: [], message: "Preview: nothing was moved." }),
     reveal: () => null,
+    full_disk_access: () => (new URLSearchParams(location.search).get("fda") === "0" ? false : true),
+    open_full_disk_access: () => null,
     // Unrecognised folders: sample guesses (made up, generic paths).
     ai_view: () => {
       const which = new URLSearchParams(location.search).get("ai");

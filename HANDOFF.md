@@ -1,11 +1,74 @@
 # diskwise — handoff
 
-State of the project as of 2026-11-29 (all pushed; CI green), written so a new
-session can pick up without the conversation that built it. README.md covers
+State of the project as of 2026-11-29 evening (v0.2.0 released; all pushed;
+CI green), written so a new session can pick up without the conversation
+that built it. README.md covers
 what diskwise does and how to use it; this file covers how to work on it and
 what's next.
 
 ## Next session: start here
+
+**Where we are:** v0.2.0 is released and the user tested it end to end
+(install via curl and Homebrew, both apps, Trash for real, daily snapshots,
+explain/export/import): "all checks pass". Phases 1–5 are done; the local
+model, the "Unrecognised" group in both apps, export/import, Linux desktop
+packages and the Full Disk Access guidance (below) are all shipped or on
+main. The user likes being shown real cases from their own disk before a
+policy is decided, wants everything **generic** (any Mac/Linux, never tuned
+to their disk), and wants **no deletion advice from any model, ever**.
+
+**Just added, on main but not in a release yet (ship it as v0.2.1/v0.3.0
+when convenient; ask the user before tagging):** Full Disk Access guidance.
+The user found "give Full Disk Access" too vague at install. macOS never lets
+a program grant it (only the person, or MDM), so diskwise now gets them
+there: `diskwise_core::access` (`granted()` reuses
+`schedule::full_disk_access`; `launched_from()` finds the terminal app from
+`__CFBundleIdentifier`; `open_settings()` opens
+`x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles`
+(old URL as fallback) and `open -R` the app to drag in); `diskwise access
+[--open]` (terminal, daily job, app); install.sh asks via /dev/tty to open
+it (skips cleanly without a terminal); the desktop app's first-launch dialog
+(app.js `checkAccess`/`showAccessDialog`, polls every 3 s, "Not now" stored
+in localStorage, the "couldn't be read" line links to it). **Unverified:**
+whether the link lands on the Full Disk Access subsection or just Privacy &
+Security (scripting only reports the pane; ask the user to look), whether
+FDA granted while the app runs is seen without relaunch (the dialog says to
+reopen if not), and the interactive installer prompt (no pty here). Its
+review (13th) is fixed: the dialog never takes over another open dialog,
+the installer reveals `$apps/diskwise.app`, skips the question when the
+terminal already has access, and never fails the install over Finder;
+`access --open` reveals nothing when the terminal is unknown (instead of the
+wrong app) and maps the job's program to its `.app`; polling is one check
+at a time; the Linux link explains itself.
+
+**Open, roughly by value:**
+1. **Apple's on-device model has never answered.** Apple Intelligence is off
+   on the user's Mac (it downloads several GB). When it's on:
+   `diskwise explain --backend apple --eval` and compare with qwen2.5:7b
+   (11/15 categories, 0 overconfident).
+2. **Release the FDA work** (above) and have the user try `diskwise access
+   --open` and a fresh `install.sh` run in their own terminal.
+3. **Small:** Linux desktop app for arm64 (only x86_64 is built); a `.tif`
+   next to its own `.tif.gz` as a finding; desktop "Keep as is" in
+   Duplicates doesn't refresh Over time until the next check; TUI and app
+   keep separate copies of the Trash plan/warning wording.
+4. **Bigger:** server features (per-user breakdowns; generic rules for
+   shares like `/srv`); space held by APFS/btrfs/ZFS snapshots isn't
+   measured; the btrfs/XFS reflink ("store once") code has never run on a
+   real btrfs/XFS disk (CI is ext4/APFS).
+5. **Later, needs the user:** notarisation (no Apple Developer ID yet; it
+   would stop FDA re-prompts after updates and the browser-download block);
+   Homebrew's main catalogue once there are users.
+
+**On the user's Mac:** diskwise v0.2.0 installed via install.sh (`~/.local/bin`,
+`~/Applications/diskwise.app`), daily snapshots job installed (its last run
+had no Full Disk Access when last checked). Ollama + `qwen2.5:7b` kept on
+purpose (not started automatically; `ollama serve` to use it); the AI feature
+is turned off in their settings. Test tooling was removed (see "Test-machine
+cleanup"). Reinstall `tauri-cli` only if a local app bundle is needed (CI
+builds the releases).
+
+## Phase 5 as built (2026-11-29)
 
 **Phase 5: the optional local model.** Decisions settled with the user on
 2026-11-29, after looking at what their own disk leaves unrecognised:
@@ -35,7 +98,7 @@ folders** for the model (Chrome profile site data, Claude app data, Group
 Containers, Adobe Reader/Desktop Common support files, rustup's extra
 cross-compile targets, `/Applications/Utilities` Adobe helpers).
 
-**Milestone 1 + 2 done (2026-11-29, not pushed when written):**
+**Milestone 1 + 2 done (2026-11-29):**
 `diskwise-core/src/explain/` (`mod.rs`: Request/payload, prompt, strict
 `parse_reply`, `Explanation::safety` (never safe), `rule_snippet` (diskwise
 writes the TOML from the answer's category: the model never writes rules),
@@ -50,7 +113,7 @@ The Swift helper is `crates/diskwise-core/apple/explain.swift`, compiled by
 On the user's disk at 500 MB: 2 folders to explain (Adobe's shared support
 folder, Chrome's profile data); 15 recognised folders for `--eval`.
 
-**Blocked on the user:** Apple Intelligence is **off** on their Mac
+**Apple model untested:** Apple Intelligence is **off** on their Mac
 (`appleIntelligenceNotEnabled`). Turning it on (System Settings → Apple
 Intelligence & Siri) downloads Apple's models: a few GB, which belongs in
 the "is it worth it" conversation. Then: `diskwise explain --eval --from
@@ -84,7 +147,7 @@ TLS; `/api/tags` to check and pick, `/api/chat` with `format` =
 `OLLAMA_HOST` handling, model = `--model` / `Settings::llm.model` / best of
 `ollama::PREFERRED` downloaded / else "run `ollama pull llama3.2:3b`".
 `explain::connect(Backend::{Auto,Apple,Ollama}, model)` is the one entry
-point (CLI now; the apps next); `Settings::llm.backend` defaults to auto.
+point (CLI and both apps); `Settings::llm.backend` defaults to auto.
 Eleventh review fixed: no proxy (`HTTP_PROXY` would have carried prompts
 off the machine), a model named with `auto` means Ollama (with `apple` it's an
 error), only connect failures mean "not running", error replies to
@@ -154,11 +217,9 @@ with checksums; smoke test runs the AppImage under xvfb for 15 s (passed;
 only an AT-SPI warning). `install.sh --app` on Linux x86_64 installs the
 AppImage as `~/.local/bin/diskwise-app` + `~/.local/share/applications/
 diskwise.desktop`. Built in a manual run only: **not in a release until the
-next tag** (v0.1.0 has no Linux app, so `--app` on Linux fails until then).
+next tag**: shipped in v0.2.0.
 Not done: arm64 Linux app.
 
-**Next:** tag v0.2.0 (needs the user's OK); then, if the user wants it, the
-first-run Full Disk Access screen from the mockup.
 
 **Agreed ideas for phase 5 (2026-11-29, user):**
 - **"Export for AI analysis"** as an explicit feature: a Markdown file with
@@ -167,15 +228,6 @@ first-run Full Disk Access screen from the mockup.
   may leave the machine, it must be explicit, show exactly what's in it, and
   ideally take the answers back (`--import`) so they're validated, capped and
   cached like local ones.
-
-Next after the eval: milestone 4 (TUI + desktop "Unrecognised" group, wire
-the greyed Settings toggle; on/off + which back end), then Ollama for Linux.
-
-Still worth doing by the user (not blocking): a hands-on click-through of
-both UIs (Duplicates, Over time, Settings); trying `diskwise schedule on` (it
-was never installed on their Mac: it's a system change), then granting Full
-Disk Access to the program it names; the chart's hover (headless previews
-can't hover).
 
 ### Rules gap-fill (2026-11-29)
 
@@ -215,15 +267,11 @@ can't hover).
   snippet ids carry a path hash. Not changed: probe findings never claim
   paths, so scanning with probes wouldn't change candidates.
 
-## Test-machine cleanup (when testing is fully finished, with the user)
+## Test-machine cleanup: done (2026-11-29)
 
-Installed on the user's Mac only for testing; remove when they say testing
-is done (not before):
-- Ollama server run by hand (`ollama serve`): stop it.
-- Models: `ollama rm llama3.2:3b` (2.0 GB), `ollama rm qwen2.5:7b` (4.7 GB).
-- `brew uninstall ollama`, then remove `~/.ollama`.
-- `cargo uninstall tauri-cli`.
-- Optional: `~/Library/Caches/diskwise/explanations.json` and `explain-apple-*`.
+Removed at the user's request: `llama3.2:3b`, `tauri-cli`, the explanation
+cache and unpacked Apple helpers, the hand-run Ollama server. **Kept on
+purpose:** Ollama and `qwen2.5:7b`.
 
 ## Where things stand
 
@@ -233,14 +281,14 @@ is done (not before):
 | 2 | Rules engine + `diskwise suggest` (74 rules: common/macOS/Linux) | done |
 | — | Linux support (CI on Ubuntu + macOS) | done |
 | 3a | Terminal UI `diskwise tui` | done |
-| 3b | Desktop app (Tauri 2), `crates/diskwise-app` | first version done |
+| 3b | Desktop app (Tauri 2), `crates/diskwise-app` | done; released for macOS (universal, ad-hoc signed) and Linux x86_64 (AppImage, .deb) |
 | 4 | Duplicates, older versions, growth ("correlation" findings) | done: duplicates (4.1, 4.2), 4.3 versions/cold/growth, settings, daily snapshots, growth trend |
-| 5 | Optional local LLM to explain unrecognised folders | **next**: plan below, decisions in "Start here" |
+| 5 | Optional local model to explain unrecognised folders | done: Apple + Ollama back ends, CLI, both apps, export/import, eval |
+| — | Releases: install.sh, Homebrew tap, GitHub releases | done: v0.1.0, v0.2.0 |
 
-Eight code reviews, every finding fixed (commits 1ad8f48, 0b0d063, 5b46a11,
-the 4.2 review after 92f8fc4, three in 4.3, one for settings/snapshots/trend).
-130 tests; clippy clean on macOS, Linux and the app. Last commit fc2a835 (+ the
-CI checkout@v5 bump).
+Thirteen code reviews, every finding fixed or noted. About 160 tests;
+clippy clean on macOS, Linux and the app; CI builds and tests on macOS and
+Ubuntu, and the release workflow builds every target.
 
 ## Decisions already made (don't relitigate)
 
@@ -311,25 +359,12 @@ target/release/diskwise tui         # TUI
   the user's photo folders, pets, etc.
 - Run `/code-review` after each step: every review so far found real bugs.
 
-## Open follow-ups (not blocking phase 5)
+## Open follow-ups
 
-- **Real trashing hasn't been exercised by hand** in either app (tests use a
-  fake trasher on scratch folders). Try once on something disposable.
-- **The real desktop window** has only been smoke-launched; UI checks were via
-  the preview harness. Needs a hands-on click-through.
-- **Bundling**: no signed `.app` yet (`cargo tauri build` needs `tauri-cli`).
-  A bundled app needs its own Full Disk Access entry; signing/notarising needs
-  an Apple Developer ID.
-- The **TUI and app keep separate copies of the plan/warning wording**
-  (`refusal`, `warning_for`); the checks themselves are shared. Could move into
-  core if they drift.
-- **Server wishes** from earlier discussion, unscheduled: per-user breakdowns
-  and generic rules for shares outside home folders (e.g. `/srv`). (Scheduled
-  scans with growth are done: `diskwise schedule`, systemd on Linux.)
-- An uncompressed `foo.tif` alongside `foo.tif.gz` elsewhere (seen in 4.3
-  data) could be a finding of its own.
-- Desktop: a "Keep as is" from Duplicates changes prefs without refreshing
-  Over time (versions honour `Prefs::keep`); it catches up on the next check.
+See "Next session: start here" for the current list. Done since it was
+written here: real trashing exercised by hand, the real desktop window
+clicked through, bundling and releases (ad-hoc signed; notarising still
+needs an Apple Developer ID).
 
 ## Phase 4: duplicates, older versions, growth
 
