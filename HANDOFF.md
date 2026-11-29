@@ -56,15 +56,23 @@ Intelligence & Siri) downloads Apple's models: a few GB, which belongs in
 the "is it worth it" conversation. Then: `diskwise explain --eval --from
 <latest history scan>` (milestone 3) and show them the results before any UI.
 
-**Release setup (2026-11-29):** `.github/workflows/release.yml` (tag `v*` →
-draft release; manual run = build check only): aarch64/x86_64 macOS,
-x86_64/aarch64 Linux musl (static). `DISKWISE_REQUIRE_APPLE_HELPER=1` makes
-the Apple silicon build fail without the Swift helper. `install.sh` (repo
-root, also attached to releases): latest or `DISKWISE_VERSION`, SHA-256
-checked, `~/.local/bin`, no sudo; `DISKWISE_DOWNLOAD_URL=file://…` to test it
-locally. Missing: a LICENSE file (Cargo says MIT), Homebrew tap (needs a
-`homebrew-tap` repo the user creates), the desktop app bundle (needs the
-Developer ID decision: signing keeps Full Disk Access across updates).
+**Releases (2026-11-29):** `.github/workflows/release.yml`: tag `v*` → draft
+GitHub release (published by hand); a manual run only builds. CLI archives
+for aarch64/x86_64 macOS and static x86_64/aarch64 Linux (musl), plus
+`diskwise-macos-app.zip` (universal, **ad-hoc signed**: the user has no
+Developer ID, so no notarisation). Each with a `.sha256`.
+`DISKWISE_REQUIRE_APPLE_HELPER=1` makes Apple silicon builds fail without
+the Swift helper (GitHub's macOS runner has the macOS 26 SDK, so it builds).
+`install.sh` (repo root, attached to releases): `--app` adds the app to
+`~/Applications`; fetched by curl it isn't quarantined (checked), so it opens
+without notarisation. Cost: Full Disk Access may need granting again after
+an update (ad-hoc identity changes per build). Test the script locally with
+`DISKWISE_DOWNLOAD_URL=file://… DISKWISE_INSTALL_DIR=… DISKWISE_APP_DIR=…`.
+`v0.1.0` tagged 2026-11-29. LICENSE: MIT, "valerio86". Not done: Homebrew
+tap (needs a `homebrew-tap` repo the user creates), Linux desktop package
+(AppImage/deb via `cargo tauri build`, needs WebKitGTK on the runner).
+Local bundling: `cargo install tauri-cli` was done on the user's Mac; then
+`cargo tauri build --bundles app` in `crates/diskwise-app`.
 
 **Agreed ideas for phase 5 (2026-11-29, user):**
 - **Ollama as the fallback on Macs too** (Intel, macOS < 26, Apple
