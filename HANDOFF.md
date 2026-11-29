@@ -1,8 +1,39 @@
 # diskwise — handoff
 
-State of the project as of 2026-11-28, written so a new session can pick up
-without the conversation that built it. README.md covers what diskwise does and
-how to use it; this file covers how to work on it and what's next.
+State of the project as of 2026-11-29 (all pushed; CI green), written so a new
+session can pick up without the conversation that built it. README.md covers
+what diskwise does and how to use it; this file covers how to work on it and
+what's next.
+
+## Next session: start here
+
+**Phase 5: the optional local model** (plan at the end of this file). Before
+building, settle the open decisions with the user. Give a recommendation; they
+like being shown real cases from their own disk before a policy is set.
+1. **Back end.** The plan said Ollama first. New fact: the user's Mac is an
+   **M4 with 16 GB on macOS 26.6** and **Ollama isn't installed**. Apple's
+   on-device Foundation Models (macOS 26+, Apple Intelligence on) need no
+   download, which suits a space-saving app; the catch is a Swift bridge and
+   Mac-only. Ollama works on Linux servers too but needs an install plus a
+   ~2 GB model. Probably both behind the `Explainer` trait: say which first.
+2. **Privacy:** may child *names* of a folder be sent (only ever on-device /
+   localhost; never file contents)?
+3. **Default model** (if Ollama).
+Then: milestone 1 (trait + client + JSON validation + cache + mock), and
+milestone 3's offline evaluation against folders the rules already recognise,
+**before any UI**. Show the user the eval results on their own disk.
+
+Already in place for it: `Settings::llm { enabled, model }` (off; the TUI
+Settings row and the desktop toggle are greyed "coming next": wire them up),
+`platform::cache_dir()` for the explanation cache, `Snapshot` + rules
+`analyze` to find unclaimed big nodes, and the UIs' Suggestions list to add an
+"Unrecognised" group to.
+
+Still worth doing by the user (not blocking): a hands-on click-through of
+both UIs (Duplicates, Over time, Settings); trying `diskwise schedule on` (it
+was never installed on their Mac: it's a system change), then granting Full
+Disk Access to the program it names; the chart's hover (headless previews
+can't hover).
 
 ## Where things stand
 
@@ -14,10 +45,12 @@ how to use it; this file covers how to work on it and what's next.
 | 3a | Terminal UI `diskwise tui` | done |
 | 3b | Desktop app (Tauri 2), `crates/diskwise-app` | first version done |
 | 4 | Duplicates, older versions, growth ("correlation" findings) | done: duplicates (4.1, 4.2), 4.3 versions/cold/growth, settings, daily snapshots, growth trend |
-| 5 | Optional local LLM to explain unrecognised folders | planned below |
+| 5 | Optional local LLM to explain unrecognised folders | **next**: plan below, decisions in "Start here" |
 
-Four code reviews have been done and every finding fixed (commits 1ad8f48,
-0b0d063, 5b46a11, the 4.2 review after 92f8fc4, and two 4.3 reviews). 121 tests; clippy clean on macOS, Linux and the app.
+Eight code reviews, every finding fixed (commits 1ad8f48, 0b0d063, 5b46a11,
+the 4.2 review after 92f8fc4, three in 4.3, one for settings/snapshots/trend).
+130 tests; clippy clean on macOS, Linux and the app. Last commit fc2a835 (+ the
+CI checkout@v5 bump).
 
 ## Decisions already made (don't relitigate)
 
@@ -50,7 +83,7 @@ Four code reviews have been done and every finding fixed (commits 1ad8f48,
 ## Working on it
 
 ```sh
-cargo test --workspace              # everything (60 tests)
+cargo test --workspace              # everything (130 tests)
 cargo clippy --all-targets          # core + CLI (default members)
 cargo clippy -p diskwise-app --all-targets
 cargo clippy --all-targets --target x86_64-unknown-linux-gnu   # Linux check from a Mac
@@ -78,9 +111,17 @@ target/release/diskwise tui         # TUI
     Pillow; use a scratch venv) to see colours. In a pty, set a size first
     (`stty rows 40 cols 120`) or nothing draws.
 - **Palette changes:** validate with the dataviz skill's
-  `validate_palette.js` (`--pairs all` for treemaps; both modes).
+  `validate_palette.js` (`--pairs all` for treemaps; both modes). Chart
+  marks use `--series` (validated), not `--accent` (fails as a mark in dark).
+- **Never touch the user's real state in tests:** prefs, settings and history
+  locations are `None` under `cfg!(test)` (`*_location()` helpers);
+  `DISKWISE_HISTORY=<dir>` points the render test / fixture writer at saved
+  scans. Scheduling is never installed from tests.
+- **Personal details stay out of the repo docs** (public repo): no names of
+  the user's photo folders, pets, etc.
+- Run `/code-review` after each step: every review so far found real bugs.
 
-## Open follow-ups (not blocking phase 4)
+## Open follow-ups (not blocking phase 5)
 
 - **Real trashing hasn't been exercised by hand** in either app (tests use a
   fake trasher on scratch folders). Try once on something disposable.
@@ -92,9 +133,13 @@ target/release/diskwise tui         # TUI
 - The **TUI and app keep separate copies of the plan/warning wording**
   (`refusal`, `warning_for`); the checks themselves are shared. Could move into
   core if they drift.
-- **Server wishes** from earlier discussion, unscheduled: per-user breakdowns,
-  scheduled scans with "what grew since last time", generic rules for shares
-  outside home folders (e.g. `/srv`).
+- **Server wishes** from earlier discussion, unscheduled: per-user breakdowns
+  and generic rules for shares outside home folders (e.g. `/srv`). (Scheduled
+  scans with growth are done: `diskwise schedule`, systemd on Linux.)
+- An uncompressed `foo.tif` alongside `foo.tif.gz` elsewhere (seen in 4.3
+  data) could be a finding of its own.
+- Desktop: a "Keep as is" from Duplicates changes prefs without refreshing
+  Over time (versions honour `Prefs::keep`); it catches up on the next check.
 
 ## Phase 4: duplicates, older versions, growth
 
@@ -490,7 +535,10 @@ itself.
      install, but heavy build and a ~2 GB download.
    - Apple's on-device Foundation Models (macOS 26+): no download, Mac only,
      needs a Swift bridge.
-   *Decision needed:* confirm Ollama-first, and which default model.
+   *Decision needed:* confirm Ollama-first, and which default model. (Since
+   written: the user's Mac runs macOS 26 on an M4 with 16 GB and has no
+   Ollama, so Apple's on-device model is a serious first candidate: see
+   "Start here".)
 2. **Privacy, strictly:** send only what's needed to recognise the folder — its
    path (home folder shortened to `~`), size, age, and the names of its largest
    children — never file contents. Only ever to localhost (refuse non-loopback
@@ -507,7 +555,9 @@ itself.
    high); never "safe", never trash-on-confirm without the normal checks.
    `suggested_rule` is a TOML snippet the user can copy into `--rules`; that's
    how good explanations become real, tested rules.
-5. **Where it shows:**
+5. **Settings:** `Settings::llm { enabled, model }` already exists (off);
+   the TUI row (`SKey::Llm`) and the desktop toggle are placeholders to wire.
+6. **Where it shows:**
    - CLI: `diskwise explain [PATH]` and `suggest --explain`.
    - TUI and desktop: an "Unrecognised" group under Suggestions, visually
      distinct ("AI guess · unverified"), with the copyable rule snippet.
