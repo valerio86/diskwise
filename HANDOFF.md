@@ -147,9 +147,18 @@ with qwen2.5:7b via `ollama run`.
 Install mockup (5 screens incl. a proposed Full Disk Access first-run
 screen): https://claude.ai/artifact/J4gp74R3yKp5uUJAyGJFyP
 
-**Next:** a Linux desktop package (AppImage/deb via `cargo tauri build` on
-an Ubuntu runner with WebKitGTK), and the first-run Full Disk Access screen
-from the mockup if the user wants it.
+**Linux desktop package done (2026-11-29):** release job `app-linux`
+(ubuntu-22.04 for older glibc; WebKitGTK deps; `cargo tauri build --bundles
+appimage,deb`) → `diskwise-linux-x86_64.AppImage` + `diskwise-linux-amd64.deb`
+with checksums; smoke test runs the AppImage under xvfb for 15 s (passed;
+only an AT-SPI warning). `install.sh --app` on Linux x86_64 installs the
+AppImage as `~/.local/bin/diskwise-app` + `~/.local/share/applications/
+diskwise.desktop`. Built in a manual run only: **not in a release until the
+next tag** (v0.1.0 has no Linux app, so `--app` on Linux fails until then).
+Not done: arm64 Linux app.
+
+**Next:** tag v0.2.0 (needs the user's OK); then, if the user wants it, the
+first-run Full Disk Access screen from the mockup.
 
 **Agreed ideas for phase 5 (2026-11-29, user):**
 - **"Export for AI analysis"** as an explicit feature: a Markdown file with
