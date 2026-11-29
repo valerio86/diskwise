@@ -24,8 +24,12 @@ pub const PREFERRED: &[&str] = &[
     "phi4-mini",
 ];
 
-/// What to suggest pulling when no model is downloaded (about 2 GB).
-pub const SUGGESTED: &str = "llama3.2:3b";
+/// What to suggest pulling when no model is downloaded. Measured on real
+/// folders (HANDOFF.md): qwen2.5:7b was never overconfident where
+/// llama3.2:3b was, so it's the one to suggest; the smaller one is offered
+/// for machines short of space or memory.
+pub const SUGGESTED: &str =
+    "`ollama pull qwen2.5:7b` (4.7 GB; or `ollama pull llama3.2:3b`, 2 GB, less accurate)";
 
 /// A first answer can take a while on a machine without a GPU, while the
 /// model loads.
@@ -61,7 +65,7 @@ impl Ollama {
                 })?,
             None => pick(&installed).ok_or_else(|| {
                 Error::Unavailable(format!(
-                    "Ollama has no models yet: run `ollama pull {SUGGESTED}` (about 2 GB)"
+                    "Ollama has no models yet: download one with {SUGGESTED}"
                 ))
             })?,
         };
@@ -175,7 +179,7 @@ fn request_error(base: &str, e: ureq::Error) -> Error {
 fn not_running(base: &str) -> Error {
     Error::Unavailable(format!(
         "Ollama isn't running at {base}. Install it from https://ollama.com, start it, \
-         and download a model with `ollama pull {SUGGESTED}`"
+         and download a model: {SUGGESTED}"
     ))
 }
 
@@ -362,7 +366,7 @@ mod tests {
         assert_eq!(body["model"], "llama3.2:3b");
         assert_eq!(body["stream"], false);
         assert_eq!(body["messages"][0]["content"], "be brief");
-        assert_eq!(body["format"]["required"].as_array().unwrap().len(), 6);
+        assert_eq!(body["format"]["required"].as_array().unwrap().len(), 5);
     }
 
     #[test]

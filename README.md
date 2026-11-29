@@ -352,8 +352,8 @@ the settings; default `auto`: Apple's if available, else Ollama):
 - **Apple's on-device model** (Foundation Models): macOS 26 on Apple silicon,
   with Apple Intelligence turned on in System Settings. Nothing to install.
 - **[Ollama](https://ollama.com)**, for Linux, Intel Macs, older macOS, or a
-  Mac without Apple Intelligence: install Ollama, then e.g. `ollama pull
-  llama3.2:3b` (about 2 GB). diskwise uses the best model you've downloaded
+  Mac without Apple Intelligence: install Ollama, then `ollama pull qwen2.5:7b`
+  (4.7 GB; `llama3.2:3b` is 2 GB but less accurate). diskwise uses the best model you've downloaded
   (or `--model`), and only ever talks to Ollama on this machine: an
   `OLLAMA_HOST` that isn't a local address is refused.
 
@@ -371,10 +371,12 @@ What a model may see is limited by *where* a folder is:
   this, without asking anything.
 
 Folders a rule already knows are skipped, even when the rule didn't suggest
-them (e.g. a `target/` built this week). Answers are **unverified guesses**:
-diskwise sets the safety level itself (at most "caution", never "safe") and
-never acts on an answer. Good answers can be made permanent with `--snippets`,
-which prints a rule to copy into your rules file (`--rules`). Answers are
+them (e.g. a `target/` built this week). Answers are **unverified guesses about
+what a folder is, never suggestions**: the model isn't asked how to clear
+anything (nobody stands behind such advice), diskwise never acts on an answer,
+and it says to ask the app's maker before removing anything. Good answers can
+be made permanent with `--snippets`, which prints a rule to copy into your
+rules file (`--rules`): our wording, never "move to Trash". Answers are
 cached in diskwise's cache folder; `--fresh` asks again.
 
 The Apple back end is a small Swift helper (`crates/diskwise-core/apple/`)

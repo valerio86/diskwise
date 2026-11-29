@@ -38,7 +38,7 @@ fn snap(os: &str, root: &str, tree: Node) -> Snapshot {
 }
 
 const GOOD: &str = r#"{"what": "Data the Foo app keeps  for its\nlibrary.", "owner": "Foo",
-  "category": "app-managed", "regenerable": "no", "how_to_clear": "Remove items in Foo.",
+  "category": "app-managed", "regenerable": "no",
   "confidence": "medium"}"#;
 
 #[test]
@@ -70,7 +70,15 @@ fn answers_are_checked_strictly() {
         "\"owner\": \"Foo\", \"safety\": \"safe\","
     )));
     assert!(bad(&GOOD.replace("\"owner\": \"Foo\",", "")));
-    assert!(bad(&GOOD.replace("Remove items in Foo.", &"x".repeat(700))));
+    assert!(bad(&GOOD.replace(
+        "Data the Foo app keeps  for its\\nlibrary.",
+        &"x".repeat(700)
+    )));
+    // Deletion advice isn't asked for, and isn't accepted.
+    assert!(bad(&GOOD.replace(
+        "\"owner\": \"Foo\",",
+        "\"owner\": \"Foo\", \"how_to_clear\": \"Delete it.\","
+    )));
     assert!(bad(
         &GOOD.replace("\"owner\": \"Foo\"", "\"owner\": \"Fo\\u0007o\"")
     ));

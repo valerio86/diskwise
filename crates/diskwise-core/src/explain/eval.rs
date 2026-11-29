@@ -204,7 +204,7 @@ mod tests {
             answer: move |_: &str| Ok(json.to_string()),
         };
         let cache_answer = r#"{"what":"A cache.","owner":"Foo","category":"cache","regenerable":"yes",
-            "how_to_clear":"Delete it.","confidence":"high"}"#;
+            "confidence":"high"}"#;
         let (graded, sum) = run(&says(cache_answer), samples.clone(), |_, _| {}).unwrap();
         assert_eq!(sum.asked, samples.len());
         let cache = graded

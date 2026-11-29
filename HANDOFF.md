@@ -99,9 +99,23 @@ M4; Ollama installed with brew, server run by hand, not as a service):**
 said "messages". It says "high confidence" almost always, so confidence
 carries little signal for this model. On the 2 real candidates it called
 Chrome's profile a cache and suggested deleting it (capped at review, but
-the text is bad advice): the UI must show answers as guesses, and a bigger
-model (`qwen2.5:7b`, 4.7 GB) is worth an eval before choosing the default
-suggestion. ~3 s per folder.
+the text is bad advice). ~3 s per folder.
+
+**Decided with the user (2026-11-29): no deletion advice from a model,
+ever** ("the last thing we want is a user complaining about a suggestion we
+don't own"). The model isn't asked `how_to_clear` any more (prompt v2; an
+answer carrying it is rejected); output shows *what it may be* and *who
+probably owns it*, with our fixed "not a suggestion, ask the app's maker"
+line; rule snippets use our wording and are never `trash`. The apps'
+"Unrecognised" group must follow the same rule.
+
+**Second eval (prompt v2), both models:** llama3.2:3b 10/15 categories, **2
+overconfident** (`/private/var/folders`, `/private/var/vm` as cache/regrows);
+qwen2.5:7b 11/15, **0 overconfident**, once said unknown/low, and got
+Chrome's profile right ("browsing history"); 64 s vs 32 s for 15 folders.
+So `ollama::SUGGESTED` recommends qwen2.5:7b (llama as the 2 GB option).
+Common misses: `~/.cargo/registry` (not seen as cache), `/opt/homebrew`
+(app_managed), WhatsApp data called regenerable by qwen (capped at review).
 
 **Agreed ideas for phase 5 (2026-11-29, user):**
 - **"Export for AI analysis"** as an explicit feature: a Markdown file with
@@ -157,6 +171,16 @@ can't hover).
   container of many apps); helper dying silently = "needs macOS 26";
   snippet ids carry a path hash. Not changed: probe findings never claim
   paths, so scanning with probes wouldn't change candidates.
+
+## Test-machine cleanup (when testing is fully finished, with the user)
+
+Installed on the user's Mac only for testing; remove when they say testing
+is done (not before):
+- Ollama server run by hand (`ollama serve`): stop it.
+- Models: `ollama rm llama3.2:3b` (2.0 GB), `ollama rm qwen2.5:7b` (4.7 GB).
+- `brew uninstall ollama`, then remove `~/.ollama`.
+- `cargo uninstall tauri-cli`.
+- Optional: `~/Library/Caches/diskwise/explanations.json` and `explain-apple-*`.
 
 ## Where things stand
 

@@ -54,7 +54,6 @@ let root = DynamicGenerationSchema(
             "cache", "logs", "regenerable", "app_managed", "developer", "user_data", "system", "unknown",
         ])),
         .init(name: "regenerable", schema: choice("Regenerable", ["yes", "no", "unknown"])),
-        .init(name: "how_to_clear", description: "The safest way to reclaim the space, or why to leave it alone.", schema: text),
         .init(name: "confidence", schema: choice("Confidence", ["low", "medium", "high"])),
     ]
 )

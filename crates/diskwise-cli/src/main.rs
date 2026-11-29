@@ -1221,7 +1221,7 @@ fn run_explain(
             .map(|(r, a)| match a {
                 Ok((e, cached)) => serde_json::json!({
                     "path": r.path, "bytes": r.bytes, "sent": r.payload(), "model": id,
-                    "explanation": e, "safety": e.safety(), "cached": cached,
+                    "explanation": e, "cached": cached,
                     "rule": explain::rule_snippet(r, e),
                 }),
                 Err(err) => serde_json::json!({
@@ -1233,21 +1233,20 @@ fn run_explain(
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
     }
+    println!("AI guesses ({id} model, on this machine): what these folders might be.");
     println!(
-        "AI guesses ({id} model, on this machine), unverified. Check before acting on any of them.\n"
+        "Not suggestions: diskwise doesn't know these folders and the guesses aren't checked.\n\
+         Ask whoever made the app before removing anything.\n"
     );
     for (r, a) in &results {
         println!("{}  {}", r.path, human_bytes(r.bytes));
         match a {
             Ok((e, _)) => {
                 println!(
-                    "  {} · {:?} confidence · {}",
-                    e.owner,
-                    e.confidence,
-                    e.safety()
+                    "  Probably: {} · the model says {:?} confidence",
+                    e.owner, e.confidence
                 );
-                println!("  What it is: {}", e.what);
-                println!("  To reclaim: {}", e.how_to_clear);
+                println!("  What it may be: {}", e.what);
                 if snippets && let Some(t) = explain::rule_snippet(r, e) {
                     println!("  Rule to copy into your rules file:");
                     for line in t.lines() {
