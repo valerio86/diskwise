@@ -3,7 +3,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/valerio86/diskwise/main/install.sh | sh
 #
-# On a Mac, add the desktop app too (to ~/Applications):
+# Add the desktop app too (macOS: to ~/Applications; Linux x86_64: an
+# AppImage in ~/.local/bin plus an app-menu entry):
 #
 #   curl -fsSL https://raw.githubusercontent.com/valerio86/diskwise/main/install.sh | sh -s -- --app
 #
@@ -57,7 +58,8 @@ else
   base="https://github.com/$repo/releases/download/$version"
 fi
 
-[ "$app" = no ] || [ "$os" = apple-darwin ] || fail "--app is only for macOS so far"
+[ "$app" = no ] || [ "$os" = apple-darwin ] || [ "$arch" = x86_64 ] ||
+  fail "--app on Linux is only built for x86_64 so far"
 
 command -v curl >/dev/null || fail "needs curl"
 tmp="$(mktemp -d)"
@@ -91,7 +93,25 @@ case ":$PATH:" in
   *":$dir:"*) ;;
   *) say "Note: $dir isn't on your PATH. Add it, e.g.: echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc" ;;
 esac
-if [ "$app" = yes ]; then
+if [ "$app" = yes ] && [ "$os" != apple-darwin ]; then
+  fetch diskwise-linux-x86_64.AppImage
+  cp "$tmp/diskwise-linux-x86_64.AppImage" "$dir/.diskwise-app.new"
+  chmod 755 "$dir/.diskwise-app.new"
+  mv -f "$dir/.diskwise-app.new" "$dir/diskwise-app"
+  menu="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  mkdir -p "$menu"
+  cat >"$menu/diskwise.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=diskwise
+Comment=See where your disk space went
+Exec=$dir/diskwise-app
+Terminal=false
+Categories=Utility;System;
+DESKTOP
+  say "Installed the desktop app to $dir/diskwise-app (and the app menu)."
+  say "AppImages need FUSE 2 on some distributions (e.g. sudo apt install libfuse2)."
+elif [ "$app" = yes ]; then
   fetch diskwise-macos-app.zip
   apps="${DISKWISE_APP_DIR:-$HOME/Applications}"
   mkdir -p "$apps"

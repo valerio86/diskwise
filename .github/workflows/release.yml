@@ -117,6 +117,17 @@ jobs:
       - name: Build the app
         working-directory: crates/diskwise-app
         run: cargo tauri build --bundles appimage,deb
+      - name: Smoke test (starts and keeps running on a virtual display)
+        run: |
+          sudo apt-get install -y xvfb
+          app=$(ls target/release/bundle/appimage/*.AppImage)
+          chmod +x "$app"
+          set +e
+          timeout 15 xvfb-run -a "$app" --appimage-extract-and-run
+          code=$?
+          set -e
+          # 124 = still running when the time was up: it started fine.
+          test "$code" -eq 124
       - name: Package
         run: |
           mkdir -p dist
