@@ -1319,6 +1319,17 @@ mod tests {
         write(&d.join("Shared/b.bin"), &b);
         write(&d.join("Shared/.dropbox"), b"");
         write(&d.join("Mine/b.bin"), &b);
+        // The same age for real: written one after the other, they can land
+        // either side of a second boundary, and then age decides instead.
+        let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for f in ["Shared/b.bin", "Mine/b.bin"] {
+            std::fs::File::options()
+                .write(true)
+                .open(d.join(f))
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
         let snap = scan(&d);
         let p = |s: &str| d.join(s).display().to_string();
         assert_eq!(snap.synced_roots, vec![p("Shared")]);
