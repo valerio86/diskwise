@@ -1,8 +1,8 @@
-//! Colours, chosen once at startup from what the terminal supports.
+//! Colors, chosen once at startup from what the terminal supports.
 //!
-//! Modern terminals get exact colours; 256-colour terminals an indexed
-//! approximation; basic ones the 16 standard colours; and `NO_COLOR` (or
-//! `--color none`) gets no colour at all, with selection and bars drawn using
+//! Modern terminals get exact colors; 256-color terminals an indexed
+//! approximation; basic ones the 16 standard colors; and `NO_COLOR` (or
+//! `--color none`) gets no color at all, with selection and bars drawn using
 //! inverse video and block characters instead.
 
 use std::sync::OnceLock;
@@ -13,15 +13,15 @@ use ratatui::style::{Color, Modifier, Style};
 pub enum ColorMode {
     /// Detect from the environment.
     Auto,
-    /// 24-bit colour.
+    /// 24-bit color.
     Truecolor,
-    /// The 256-colour palette.
+    /// The 256-color palette.
     #[value(name = "256")]
     Indexed256,
-    /// The 16 standard colours.
+    /// The 16 standard colors.
     #[value(name = "16")]
     Basic16,
-    /// No colour.
+    /// No color.
     None,
 }
 
@@ -50,12 +50,12 @@ pub fn init(mode: ColorMode) {
     let _ = THEME.set(Theme::for_mode(mode));
 }
 
-/// The active theme (256 colours if `init` was never called, e.g. in tests).
+/// The active theme (256 colors if `init` was never called, e.g. in tests).
 pub fn th() -> &'static Theme {
     THEME.get_or_init(|| Theme::for_mode(ColorMode::Indexed256))
 }
 
-/// Decide the colour mode from environment variables (passed in for testing).
+/// Decide the color mode from environment variables (passed in for testing).
 pub fn detect(env: impl Fn(&str) -> Option<String>) -> ColorMode {
     let set = |k: &str| env(k).is_some_and(|v| !v.is_empty());
     if set("NO_COLOR") {
@@ -69,7 +69,7 @@ pub fn detect(env: impl Fn(&str) -> Option<String>) -> ColorMode {
     if term == "dumb" {
         return ColorMode::None;
     }
-    // Terminal apps known to handle 256 colours even when TERM says plain "xterm".
+    // Terminal apps known to handle 256 colors even when TERM says plain "xterm".
     let program = env("TERM_PROGRAM").unwrap_or_default();
     if term.contains("256color")
         || matches!(
@@ -95,7 +95,7 @@ impl Theme {
                 rule: Color::Rgb(84, 84, 92),
                 selected_bg: Color::Rgb(52, 53, 66),
                 selected_fg: Color::Rgb(242, 242, 246),
-                // The desktop app's set: validated for colour-vision deficiency.
+                // The desktop app's set: validated for color-vision deficiency.
                 safe: Color::Rgb(51, 140, 237),
                 caution: Color::Rgb(210, 142, 5),
                 review: Color::Rgb(226, 77, 139),
@@ -110,7 +110,7 @@ impl Theme {
                 selected_bg: Color::Indexed(237),
                 selected_fg: Color::Indexed(255),
                 // Blue / amber / pink (#0087ff, #d78700, #d75f87): passes the
-                // colour-vision checks. Green next to amber didn't (protanopia).
+                // color-vision checks. Green next to amber didn't (protanopia).
                 safe: Color::Indexed(33),
                 caution: Color::Indexed(172),
                 review: Color::Indexed(168),
@@ -125,7 +125,7 @@ impl Theme {
                 selected_bg: Color::Blue,
                 selected_fg: Color::White,
                 // Exact shades depend on the terminal's theme; these three are the
-                // best-separated standard colours for colour-vision deficiency.
+                // best-separated standard colors for color-vision deficiency.
                 safe: Color::Cyan,
                 caution: Color::Yellow,
                 review: Color::Magenta,
@@ -150,8 +150,8 @@ impl Theme {
         self.mode != ColorMode::None
     }
 
-    /// Base style for the selected row: cells draw on top, so their own colours
-    /// (bars, safety tags) survive, and text without a colour gets `selected_fg`,
+    /// Base style for the selected row: cells draw on top, so their own colors
+    /// (bars, safety tags) survive, and text without a color gets `selected_fg`,
     /// which stays readable on light and dark terminals alike.
     pub fn selected(&self) -> Style {
         if self.has_color() {
@@ -203,7 +203,7 @@ mod tests {
             detect(env(&[("TERM", "xterm-256color")])),
             ColorMode::Indexed256
         );
-        // macOS Terminal often reports plain "xterm" but supports 256 colours.
+        // macOS Terminal often reports plain "xterm" but supports 256 colors.
         assert_eq!(
             detect(env(&[
                 ("TERM", "xterm"),

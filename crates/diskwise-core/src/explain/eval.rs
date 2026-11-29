@@ -1,7 +1,7 @@
 //! Measuring a model before trusting it with folders no rule knows: ask it
-//! about folders the built-in rules *do* recognise, described exactly as an
-//! unrecognised one would be, and compare its answers with the rules'.
-//! No labelling work, and it runs on whatever disk is at hand.
+//! about folders the built-in rules *do* recognize, described exactly as an
+//! unrecognized one would be, and compare its answers with the rules'.
+//! No labeling work, and it runs on whatever disk is at hand.
 
 use serde::Serialize;
 
@@ -10,7 +10,7 @@ use crate::model::{Node, NodeKind, Snapshot};
 use crate::rules::{Category, Safety};
 use crate::suggest::Finding;
 
-/// A folder a rule recognises, with what the rule says about it.
+/// A folder a rule recognizes, with what the rule says about it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Sample {
     pub request: Request,
@@ -39,7 +39,7 @@ pub struct Summary {
     pub overconfident: usize,
 }
 
-/// Up to `limit` recognised folders, the largest one per rule first, so the
+/// Up to `limit` recognized folders, the largest one per rule first, so the
 /// sample covers as many rules as it can. Only folders a model could be
 /// asked about anyway (app and system data) and at least `min_bytes`.
 pub fn samples(
@@ -194,7 +194,7 @@ mod tests {
         let findings = crate::analyze(&s, &rules, s.scanned_at);
         let samples = samples(&s, &findings, 100_000_000, 10, 10);
         let ids: Vec<&str> = samples.iter().map(|x| x.rule.as_str()).collect();
-        // Caches are recognised and in ~/Library; photos never are sampled.
+        // Caches are recognized and in ~/Library; photos never are sampled.
         assert!(ids.contains(&"user-caches"), "{ids:?}");
         assert!(samples.iter().all(|x| !x.request.path.contains("/Photos")));
         assert!(samples.iter().all(|x| !x.request.shown.contains("/Users/")));

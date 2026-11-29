@@ -69,7 +69,7 @@ pub struct ErrorSummary {
     pub samples: Vec<String>,
 }
 
-/// Everything one scan produces; serialised as the snapshot JSON.
+/// Everything one scan produces; serialized as the snapshot JSON.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
     pub version: u32,

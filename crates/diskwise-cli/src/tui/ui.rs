@@ -1,7 +1,7 @@
 //! Drawing. Everything here reads `App`; nothing changes state.
 //!
 //! The look follows Claude Code's own dialogs: brand and tabs on one line with
-//! the active tab filled in the accent colour, bold headings with muted detail
+//! the active tab filled in the accent color, bold headings with muted detail
 //! lines instead of boxes, and bars drawn as an accent fill on a slate track.
 
 use std::time::Duration;
@@ -55,7 +55,7 @@ fn section(title: &str) -> Block<'static> {
         .padding(ratatui::widgets::Padding::horizontal(1))
 }
 
-/// Key hints: the key in the accent colour, its label muted.
+/// Key hints: the key in the accent color, its label muted.
 fn key_hints(pairs: &[(&str, &str)]) -> Vec<Span<'static>> {
     let mut spans = vec![Span::raw(" ")];
     for (i, (key, label)) in pairs.iter().enumerate() {
@@ -292,7 +292,7 @@ fn draw_location(f: &mut Frame, app: &App, area: Rect) {
 }
 
 /// A bar as an accent fill on a slate track, with eighth-block precision at the
-/// edge. Colours are set per span (including background), so the bar looks the
+/// edge. Colors are set per span (including background), so the bar looks the
 /// same on the selected row.
 fn bar(fraction: f64, width: usize) -> Vec<Span<'static>> {
     const PARTS: [&str; 8] = [" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
@@ -425,8 +425,8 @@ fn age(newest_mtime: i64, now: i64) -> String {
     }
 }
 
-/// Text with `commands` in backticks: commands drawn in the accent colour (bold,
-/// which also shows without colour), backticks dropped. A terminal can't offer a
+/// Text with `commands` in backticks: commands drawn in the accent color (bold,
+/// which also shows without color), backticks dropped. A terminal can't offer a
 /// Copy button, but the command stands out and can be selected.
 fn rich(text: &str, base: Style) -> Vec<Span<'static>> {
     text.split('`')
@@ -593,7 +593,7 @@ fn draw_suggestions(f: &mut Frame, app: &App, area: Rect) {
             })
         })
         .collect();
-    // Unrecognised folders, under a heading row of their own: guesses, never
+    // Unrecognized folders, under a heading row of their own: guesses, never
     // suggestions, so no safety level and no action.
     let mut selected = app.suggestion;
     if !app.ai_rows.is_empty() || matches!(app.ai_state, AiState::Unavailable(_)) {
@@ -711,7 +711,7 @@ fn draw_guess_details(f: &mut Frame, app: &App, row: &super::app::AiRow, area: R
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .block(section("Unrecognised folder · AI guess")),
+            .block(section("Unrecognized folder · AI guess")),
         area,
     );
 }
@@ -1230,7 +1230,7 @@ fn sparkline(values: &[u64], width: usize) -> String {
         .collect()
 }
 
-/// What a duplicate copy's action is called, and its colour.
+/// What a duplicate copy's action is called, and its color.
 fn dupe_label(i: usize, action: Option<DupeAction>) -> (&'static str, Style) {
     let Some(a) = action.filter(|_| i > 0) else {
         return ("keep", accent().bold());
@@ -1851,7 +1851,7 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     /// Every cell as `[symbol, fg, bg, bold]`, for turning screens into images
-    /// when checking colours (see `render_real_snapshot`).
+    /// when checking colors (see `render_real_snapshot`).
     fn cells_json(app: &App, w: u16, h: u16) -> String {
         let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
         t.draw(|f| draw(f, app)).unwrap();
@@ -1915,7 +1915,7 @@ mod tests {
         app.ai_update(Update::Done);
         app.suggestion = app.findings.len();
         let screen = render(&app, 140, 36);
-        assert!(screen.contains("Unrecognised folders"), "{screen}");
+        assert!(screen.contains("Unrecognized folders"), "{screen}");
         assert!(
             screen.contains("guesses by the ollama:qwen2.5:7b, not suggestions"),
             "{screen}"

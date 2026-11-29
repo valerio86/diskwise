@@ -13,7 +13,7 @@
 # $DISKWISE_INSTALL_DIR). Nothing else is changed: no sudo, no shell profile
 # edits. Set DISKWISE_VERSION=v0.2.0 to install a given release.
 #
-# The app isn't notarised by Apple. Downloaded this way (not by a browser) it
+# The app isn't notarized by Apple. Downloaded this way (not by a browser) it
 # isn't quarantined, so macOS opens it without the "can't be opened" block.
 
 set -eu
@@ -121,7 +121,7 @@ elif [ "$app" = yes ]; then
   rm -rf "$apps/diskwise.app"
   mv "$tmp/app/diskwise.app" "$apps/diskwise.app"
   say "Installed the desktop app to $apps/diskwise.app"
-  say "The app isn't notarised: after an update, macOS may ask for Full Disk Access again."
+  say "The app isn't notarized: after an update, macOS may ask for Full Disk Access again."
 elif [ "$os" = apple-darwin ]; then
   say "Want the desktop app too? Run this again with: sh -s -- --app"
 fi

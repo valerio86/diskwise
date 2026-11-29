@@ -1,4 +1,4 @@
-//! TUI state and behaviour, independent of drawing so it can be unit-tested.
+//! TUI state and behavior, independent of drawing so it can be unit-tested.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -152,8 +152,8 @@ pub struct App {
     pub settings_problem: Option<String>,
     pub settings_sel: usize,
     pub schedule: diskwise_core::schedule::Status,
-    // ── Unrecognised folders (local model) ──
-    /// The folders worth explaining, picked when the scan is analysed.
+    // ── Unrecognized folders (local model) ──
+    /// The folders worth explaining, picked when the scan is analyzed.
     pub ai_candidates: Vec<diskwise_core::explain::Request>,
     /// What's shown at the end of Suggestions (empty while the model is off).
     pub ai_rows: Vec<AiRow>,
@@ -945,7 +945,7 @@ mod test_support {
         (sample_app(&r), r, dir)
     }
 
-    /// The sample app with one unrecognised folder to ask a model about.
+    /// The sample app with one unrecognized folder to ask a model about.
     pub fn disk_app_for_ai() -> App {
         let mut app = sample_app("/r");
         app.ai_candidates = vec![diskwise_core::explain::Request {

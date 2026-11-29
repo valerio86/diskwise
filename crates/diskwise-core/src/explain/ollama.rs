@@ -2,7 +2,7 @@
 //! for Linux, Intel Macs, macOS before 26, or Macs without Apple Intelligence.
 //!
 //! diskwise only ever talks to Ollama on this machine. `OLLAMA_HOST` is
-//! honoured as long as it is a loopback address; anything else is refused,
+//! honored as long as it is a loopback address; anything else is refused,
 //! so folder names never cross the network.
 
 use std::time::Duration;

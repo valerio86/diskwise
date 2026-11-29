@@ -21,7 +21,7 @@ pub fn to_markdown(reqs: &[Request]) -> String {
     md.push_str("# diskwise: folders to explain\n\n");
     md.push_str(
         "> **For you, before sharing this file:** it lists folders on your computer that \
-         diskwise doesn't recognise: for each, its path (your home folder shown as `~`), its \
+         diskwise doesn't recognize: for each, its path (your home folder shown as `~`), its \
          size, when it last changed, and the names and sizes of its largest items. Nothing \
          else: no file contents, no user name. Only app and system folders are included, never \
          your own documents or photos. Read it through before giving it to anyone.\n\n",

@@ -8,7 +8,7 @@
 //   &tab=dupes&dupe=3        a duplicate group (by position)  &live=1  as if freshly scanned
 //   &dupeplan=1  its confirmation   &intentional=1  the folder chooser   &offer=1  "remember this?"
 //   &tab=overtime&ot=v:/path  an Over time item ("g:", "v:" or "c:" and its path)
-//   &ai=done|asking|unavailable  unrecognised folders and guesses   &guess=0  show one
+//   &ai=done|asking|unavailable  unrecognized folders and guesses   &guess=0  show one
 //   &settings=1  open Settings
 "use strict";
 (() => {
@@ -74,7 +74,7 @@
     reveal: () => null,
     full_disk_access: () => (new URLSearchParams(location.search).get("fda") === "0" ? false : true),
     open_full_disk_access: () => null,
-    // Unrecognised folders: sample guesses (made up, generic paths).
+    // Unrecognized folders: sample guesses (made up, generic paths).
     ai_view: () => {
       const which = new URLSearchParams(location.search).get("ai");
       if (!which) return { state: "off", rows: [], model: null, reason: null, current: null, not_a_suggestion: "" };

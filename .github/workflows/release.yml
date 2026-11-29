@@ -1,6 +1,6 @@
 # Release builds of the command-line tool (diskwise, including the TUI), the
 # Linux desktop app (AppImage and .deb, x86_64) and the macOS desktop app (universal, ad-hoc signed: there's no Developer ID, so
-# it isn't notarised; install.sh fetches it with curl, which doesn't
+# it isn't notarized; install.sh fetches it with curl, which doesn't
 # quarantine it).
 #
 # Pushing a tag like v0.2.0 builds every target and creates a *draft* GitHub

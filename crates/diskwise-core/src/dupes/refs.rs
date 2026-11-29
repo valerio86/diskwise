@@ -259,7 +259,7 @@ fn says_nothing(link: &str, target: &str, root: &str, protection: &Protection) -
 }
 
 /// Loose files directly in ~/Downloads or ~/Desktop don't anchor their
-/// neighbours (a project unzipped into its own folder there does).
+/// neighbors (a project unzipped into its own folder there does).
 fn dumping_ground(dir: &str, protection: &Protection) -> bool {
     matches!(
         Path::new(dir).file_name().and_then(|n| n.to_str()),

@@ -289,14 +289,14 @@ fn mac_disk() -> Snapshot {
 }
 
 #[test]
-fn picks_unrecognised_app_and_system_folders_only() {
+fn picks_unrecognized_app_and_system_folders_only() {
     let s = mac_disk();
     let rules = RuleSet::builtin_for(&MACOS).unwrap();
     let findings = crate::analyze(&s, &rules, s.scanned_at);
     let got = candidates(&s, &rules, &findings, &Options::default());
     let paths: Vec<&str> = got.iter().map(|r| r.shown.as_str()).collect();
     // Photos (own files), the app bundle, caches (claimed) and /private/var/vm
-    // (recognised) are left out; folders spread over small items are kept,
+    // (recognized) are left out; folders spread over small items are kept,
     // but not containers of many apps' folders (Group Containers itself).
     // Bar is explained for its big file even though Big/ inside it is
     // explained on its own.

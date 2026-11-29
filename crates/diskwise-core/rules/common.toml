@@ -276,7 +276,7 @@ older_than_days = 14
 category = "installer"
 safety = "caution"
 action = "trash"
-why = "An installer from a site diskwise doesn't recognise, or with no recorded source. It may be free and easy to download again, or a paid app from a small developer that might not be around later."
+why = "An installer from a site diskwise doesn't recognize, or with no recorded source. It may be free and easy to download again, or a paid app from a small developer that might not be around later."
 how = "Free app from a well-known site: move to the Trash. Paid app or small developer: back it up first."
 
 [[rule]]

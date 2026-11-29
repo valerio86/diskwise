@@ -2,7 +2,7 @@
 //!
 //! The per-OS *facts* (default scan root, where home folders live, built-in rules)
 //! are plain data available on every platform, so a snapshot taken on Linux can be
-//! analysed on a Mac and Linux rules can be tested anywhere. Only the code that
+//! analyzed on a Mac and Linux rules can be tested anywhere. Only the code that
 //! queries the running system (`probe`, `download_urls`) is compiled per OS.
 
 #[cfg(target_os = "linux")]

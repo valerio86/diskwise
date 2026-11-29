@@ -27,7 +27,7 @@ const state = {
   dupe: null, // id of the duplicate group shown
   overtime: null, // the Over time section's data (see refreshOverTime)
   ot: null, // key of the item shown there: "g:path", "v:id" or "c:path"
-  ai: null, // unrecognised folders and the local model's guesses (see refreshAi)
+  ai: null, // unrecognized folders and the local model's guesses (see refreshAi)
   highlight: null, // id of the suggestion shown on the map
   mode: "map",
 };
@@ -356,7 +356,7 @@ $("tab-overtime").addEventListener("click", () => setTab("overtime"));
 
 // ── Suggestions section ────────────────────────────────────────────────────
 
-/** Suggestion indexes in display order: by safety level, then as analysed (largest first). */
+/** Suggestion indexes in display order: by safety level, then as analyzed (largest first). */
 function inOrder() {
   return LEVELS.flatMap((k) => state.summary.findings.filter((f) => f.safety === k).map((f) => f.id));
 }
@@ -429,7 +429,7 @@ function renderSuggestions() {
   renderSuggestionDetail();
 }
 
-// ── Unrecognised folders: a local model's guesses, never suggestions ──────
+// ── Unrecognized folders: a local model's guesses, never suggestions ──────
 
 /** A guess row's id: never a finding's, so it can't reach a Trash button. */
 const guessId = (i) => `ai:${i}`;
@@ -455,7 +455,7 @@ function guessGroup() {
   return h(
     "section",
     { class: "sg-group sg-guesses" },
-    h("h2", {}, h("span", { class: "guess-mark", "aria-hidden": "true" }, "○"), "Unrecognised folders"),
+    h("h2", {}, h("span", { class: "guess-mark", "aria-hidden": "true" }, "○"), "Unrecognized folders"),
     h("p", { class: "sg-guess-status" }, aiStatus(ai)),
     ai.rows.map((r, i) =>
       h(
@@ -487,7 +487,7 @@ function renderGuessDetail(pane, r) {
     h(
       "header",
       { class: "sd-head" },
-      h("p", { class: "sd-level" }, h("span", { class: "guess-mark", "aria-hidden": "true" }, "○"), "AI guess", h("span", { class: "sd-meta" }, "Unrecognised folder · not checked")),
+      h("p", { class: "sd-level" }, h("span", { class: "guess-mark", "aria-hidden": "true" }, "○"), "AI guess", h("span", { class: "sd-meta" }, "Unrecognized folder · not checked")),
       h("h1", {}, r.guess ? `Probably ${r.guess.owner}` : r.shown),
       h("p", { class: "sd-size" }, `${bytes(r.bytes)} · ${r.path}`),
     ),
@@ -550,7 +550,7 @@ function renderSuggestionDetail() {
   if (guess) return renderGuessDetail(pane, guess);
   const f = state.current !== null ? finding(state.current) : null;
   if (!f) {
-    fill(pane, h("p", { class: "empty" }, "No suggestions: nothing diskwise recognises takes up notable space."));
+    fill(pane, h("p", { class: "empty" }, "No suggestions: nothing diskwise recognizes takes up notable space."));
     return;
   }
   const items = f.items.map((i) =>
@@ -1707,7 +1707,7 @@ function spark(values, lo = Math.min(...values), hi = Math.max(...values)) {
 }
 
 /** Change since the first scan, over time: a line and light area on a zero
- *  baseline, recessive grid, the latest value labelled, a crosshair with a
+ *  baseline, recessive grid, the latest value labeled, a crosshair with a
  *  tooltip, and the same numbers as a table. `sizes` per scan in `at`. */
 function trendChart(at, sizes, label) {
   const change = sizes.map((v) => v - sizes[0]);
@@ -1968,9 +1968,9 @@ function renderSettings(v) {
     group(
       "Local model",
       row(
-        "Explain folders no rule recognises",
+        "Explain folders no rule recognizes",
         toggle(s.llm.enabled, (on) => changeSetting(v, (n) => (n.llm.enabled = on))),
-        "Asks a model on this computer, never in the cloud, what big folders no rule recognises might be. Its guesses are listed under Suggestions, never as suggestions: nothing can be done from them. Only app and system folders are described (their path, size and the names of their largest items), never your own files or anything's contents.",
+        "Asks a model on this computer, never in the cloud, what big folders no rule recognizes might be. Its guesses are listed under Suggestions, never as suggestions: nothing can be done from them. Only app and system folders are described (their path, size and the names of their largest items), never your own files or anything's contents.",
       ),
       row(
         "Model",

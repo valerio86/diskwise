@@ -156,7 +156,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                     // What's left may have changed: check duplicates again.
                     app.start_dupes();
                 } else if no {
-                    app.status = Some("Cancelled.".into())
+                    app.status = Some("Canceled.".into())
                 } else {
                     app.modal = Some(modal); // keep asking
                 }
@@ -165,7 +165,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 if yes {
                     app.status = Some(app.apply_dupes(plan, diskwise_core::actions::move_to_trash));
                 } else if no {
-                    app.status = Some("Cancelled.".into())
+                    app.status = Some("Canceled.".into())
                 } else {
                     app.modal = Some(modal);
                 }
@@ -197,7 +197,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 }
                 KeyCode::Enter => app.mark_intentional(&options[selected]),
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('n') => {
-                    app.status = Some("Cancelled.".into())
+                    app.status = Some("Canceled.".into())
                 }
                 _ => app.modal = Some(Modal::ChooseFolder { options, selected }),
             },

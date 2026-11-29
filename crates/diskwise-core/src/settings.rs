@@ -1,6 +1,6 @@
 //! The user's settings, shared by the CLI, the TUI and the desktop app:
 //! daily snapshots, which checks run, Over time thresholds, the (future)
-//! local model, and the TUI's colours. Kept in `settings.json` next to the
+//! local model, and the TUI's colors. Kept in `settings.json` next to the
 //! remembered duplicate choices (`duplicates.json`).
 //!
 //! Like those choices, a settings file that doesn't parse is never written

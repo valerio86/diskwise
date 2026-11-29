@@ -48,7 +48,7 @@ pub struct Session {
     pub settings: diskwise_core::settings::Settings,
     settings_path: Option<std::path::PathBuf>,
     settings_problem: Option<String>,
-    // ── Unrecognised folders (local model) ──
+    // ── Unrecognized folders (local model) ──
     /// Bumped by every start, so updates from an older run are ignored.
     ai_generation: u64,
     ai: ai::AiView,
@@ -238,7 +238,7 @@ impl Session {
     }
 
     /// Continue the background-check counters of the session this one
-    /// replaces, so a check still running for the old scan is recognised as
+    /// replaces, so a check still running for the old scan is recognized as
     /// stale instead of matching the new scan's first check.
     pub fn carry_generations(&mut self, old: &Session) {
         self.dupe_generation = self.dupe_generation.max(old.dupe_generation);
@@ -777,7 +777,7 @@ mod tests {
         assert!(cache.finding.is_none());
         let pip = &s.view(Some("/home/v/.cache")).unwrap().tiles[0];
         assert_eq!((pip.safety, pip.direct), (Some(Safety::Safe), true));
-        // The pip cache shows up, coloured, inside the .cache tile.
+        // The pip cache shows up, colored, inside the .cache tile.
         assert_eq!(cache.inner.len(), 1);
         assert_eq!(
             (cache.inner[0].safety, cache.inner[0].direct),

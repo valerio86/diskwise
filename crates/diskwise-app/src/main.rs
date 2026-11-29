@@ -188,7 +188,7 @@ fn check_dupes(app: &AppHandle, state: &Arc<AppState>) {
     });
 }
 
-/// Ask the local model about unrecognised folders, if it's on: one folder at
+/// Ask the local model about unrecognized folders, if it's on: one folder at
 /// a time in the background, an `ai` event after each update.
 fn check_ai(app: &AppHandle, state: &Arc<AppState>) {
     let job = lock(&state.session).as_mut().and_then(|s| s.begin_ai());
@@ -406,7 +406,7 @@ async fn overtime_keep(
 ) -> Result<(), String> {
     with_session(&state, |s| s.overtime_keep(&path, &kind))??;
     if kind == "version" {
-        // Duplicates honour "kept as it is" too (this also refreshes Over time).
+        // Duplicates honor "kept as it is" too (this also refreshes Over time).
         check_dupes(&app, &state);
     } else {
         refresh_overtime(&app, &state);

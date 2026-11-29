@@ -1,6 +1,6 @@
 """Render a TUI screen dump to a PNG, approximating a dark or light terminal.
 
-Used to check colours, which text renders can't show. Needs Pillow and the
+Used to check colors, which text renders can't show. Needs Pillow and the
 Menlo font (macOS). Typical use:
 
     DISKWISE_SNAPSHOT=disk.snapshot.json DISKWISE_RENDER_DIR=/tmp/r DISKWISE_COLOR=256 \

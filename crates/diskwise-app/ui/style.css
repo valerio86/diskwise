@@ -1,5 +1,5 @@
 /* diskwise desktop.
-   One loud element: the treemap, where only space a suggestion covers is coloured.
+   One loud element: the treemap, where only space a suggestion covers is colored.
    Everything around it is quiet graphite (or paper, in light mode). */
 
 :root {
@@ -15,7 +15,7 @@
   --series: #8d8ff7;
   --on-accent: #16182f;
   --track: #4e5270;
-  /* Safety colours: validated as a set (CVD + normal vision, all pairs) on this surface. */
+  /* Safety colors: validated as a set (CVD + normal vision, all pairs) on this surface. */
   --safe: #338ced;
   --caution: #d28e05;
   --review: #e24d8b;
@@ -213,7 +213,7 @@ button { font: inherit; color: inherit; }
 .tile[data-safety="safe"][data-direct="true"] { background: var(--safe); }
 .tile[data-safety="caution"][data-direct="true"] { background: var(--caution); }
 .tile[data-safety="review"][data-direct="true"] { background: var(--review); }
-/* Inside a covered folder: the same colour, quieter. */
+/* Inside a covered folder: the same color, quieter. */
 .tile[data-safety][data-direct="false"] { color: var(--text); }
 .tile[data-safety="safe"][data-direct="false"] { background: color-mix(in oklab, var(--safe) 42%, var(--bg)); }
 .tile[data-safety="caution"][data-direct="false"] { background: color-mix(in oklab, var(--caution) 42%, var(--bg)); }
@@ -455,8 +455,8 @@ button { font: inherit; color: inherit; }
 .dp-copy-head { display: grid; grid-template-columns: 96px 1fr auto; gap: 12px; align-items: baseline; }
 .dp-role { font-weight: 650; }
 .dp-role.r-keeper { color: var(--accent); }
-/* The safety colours are validated as fills; as text they're mixed toward the
-   text colour so they stay readable on light backgrounds too. */
+/* The safety colors are validated as fills; as text they're mixed toward the
+   text color so they stay readable on light backgrounds too. */
 .dp-role.r-trash { color: color-mix(in oklab, var(--caution) 72%, var(--text)); }
 .dp-role.r-store_once { color: color-mix(in oklab, var(--safe) 80%, var(--text)); }
 .dp-role.r-review { color: color-mix(in oklab, var(--review) 75%, var(--text)); }
@@ -619,8 +619,8 @@ dialog p { margin: 8px 0; white-space: pre-line; }
   .tile { transition: none; }
 }
 
-/* Unrecognised folders: a local model's guesses. Kept visibly apart from the
-   suggestions (no safety colour, no bar) and never actionable. */
+/* Unrecognized folders: a local model's guesses. Kept visibly apart from the
+   suggestions (no safety color, no bar) and never actionable. */
 .sg-guesses { border-top: 1px dashed var(--line); padding-top: 10px; }
 .guess-mark { color: var(--accent); font-weight: 700; }
 .sg-guess-status { margin: 0 0 6px; font-size: 12px; color: var(--text-2); }

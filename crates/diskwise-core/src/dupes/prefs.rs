@@ -94,7 +94,7 @@ impl Prefs {
         }
     }
 
-    /// How strongly the folder choices favour keeping `path` over the `others`:
+    /// How strongly the folder choices favor keeping `path` over the `others`:
     /// +1 for each choice that prefers a folder holding it over one holding
     /// another copy, -1 the other way round.
     pub(super) fn order_score(&self, path: &str, others: &[&str]) -> i32 {

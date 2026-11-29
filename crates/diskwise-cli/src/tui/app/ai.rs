@@ -1,4 +1,4 @@
-//! Unrecognised folders and what a local model guesses they are: shown at
+//! Unrecognized folders and what a local model guesses they are: shown at
 //! the end of the Suggestions tab when the local model is on in Settings.
 //!
 //! Guesses are never suggestions: no Trash, no actions, only what a folder
@@ -13,7 +13,7 @@ use diskwise_core::explain::{Explanation, Request, cache::Cache};
 
 use super::App;
 
-/// One unrecognised folder and, once asked, the model's guess.
+/// One unrecognized folder and, once asked, the model's guess.
 #[derive(Debug, Clone)]
 pub struct AiRow {
     pub request: Request,
@@ -41,7 +41,7 @@ pub enum AiState {
 pub const NOT_A_SUGGESTION: &str = "Not a suggestion: diskwise doesn't know this folder and this guess isn't checked. Ask whoever made the app before removing anything.";
 
 impl App {
-    /// Ask about the unrecognised folders, if the local model is on.
+    /// Ask about the unrecognized folders, if the local model is on.
     pub fn start_ai(&mut self) {
         self.ai_rows = self
             .ai_candidates
@@ -143,7 +143,7 @@ impl App {
         }
     }
 
-    /// Rows on the Suggestions tab: findings, then unrecognised folders.
+    /// Rows on the Suggestions tab: findings, then unrecognized folders.
     pub fn suggestion_count(&self) -> usize {
         self.findings.len() + self.ai_rows.len()
     }
@@ -160,7 +160,7 @@ impl App {
         }
     }
 
-    /// The heading above the unrecognised folders: a title, and where the
+    /// The heading above the unrecognized folders: a title, and where the
     /// local model is up to.
     pub fn ai_heading(&self) -> (String, String) {
         let model = self.ai_model.as_deref().unwrap_or("local model");
@@ -173,7 +173,7 @@ impl App {
             AiState::Unavailable(_) => "no local model available (see Details)".into(),
             _ => format!("guesses by the {model}, not suggestions"),
         };
-        ("Unrecognised folders".into(), status)
+        ("Unrecognized folders".into(), status)
     }
 }
 

@@ -169,7 +169,7 @@ impl RuleSet {
         Self::builtin_for(platform::CURRENT)
     }
 
-    /// The built-in rules for `platform` (e.g. to analyse a snapshot from another OS).
+    /// The built-in rules for `platform` (e.g. to analyze a snapshot from another OS).
     pub fn builtin_for(platform: &Platform) -> Result<Self> {
         Self::from_sources(platform, &platform.builtin_rule_sources())
     }
@@ -245,8 +245,8 @@ impl RuleSet {
 
     /// Whether some rule is about `path` (a node of `kind`), whatever its
     /// size, age or sibling conditions say: a folder a rule knows but didn't
-    /// suggest isn't "unrecognised".
-    pub fn recognises(&self, path: &str, kind: NodeKind) -> bool {
+    /// suggest isn't "unrecognized".
+    pub fn recognizes(&self, path: &str, kind: NodeKind) -> bool {
         self.include.matches(path).into_iter().any(|g| {
             let r = &self.rules[self.owner[g]];
             let kind_ok = match r.def.kind {

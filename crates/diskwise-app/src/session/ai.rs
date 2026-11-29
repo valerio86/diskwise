@@ -1,4 +1,4 @@
-//! Unrecognised folders and what a local model guesses they are, for the
+//! Unrecognized folders and what a local model guesses they are, for the
 //! Suggestions section. Guesses are never suggestions: no Trash, no actions,
 //! only what a folder may be and who probably made it.
 

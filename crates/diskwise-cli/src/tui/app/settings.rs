@@ -1,5 +1,5 @@
 //! The Settings tab: daily snapshots, which checks run, Over time thresholds,
-//! the local model (coming), and colours. Saved to `settings.json` on every
+//! the local model (coming), and colors. Saved to `settings.json` on every
 //! change (never over a file that didn't parse). Daily snapshots are on when
 //! the system job is installed; turning them on installs it.
 
@@ -232,10 +232,10 @@ impl App {
             SKey::Llm => (
                 "Explain unknown folders",
                 llm_label(&s.llm),
-                "Asks a model on this machine what big folders no rule recognises might be, and lists its guesses at the end of Suggestions. Guesses only, never suggestions: no actions. Only app and system folders are described (path, size, names of the largest items), never your own files or anything's contents. auto = Apple's on-device model if this Mac has it, else Ollama.".into(),
+                "Asks a model on this machine what big folders no rule recognizes might be, and lists its guesses at the end of Suggestions. Guesses only, never suggestions: no actions. Only app and system folders are described (path, size, names of the largest items), never your own files or anything's contents. auto = Apple's on-device model if this Mac has it, else Ollama.".into(),
             ),
             SKey::Colors => (
-                "Colours",
+                "Colors",
                 s.tui.color.clone(),
                 "auto detects what the terminal supports. Takes effect next time diskwise starts; --color overrides it.".into(),
             ),

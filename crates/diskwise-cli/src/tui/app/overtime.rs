@@ -174,7 +174,7 @@ impl App {
         };
         self.save_prefs();
         if matches!(row, OtRow::Versions(_)) {
-            // Duplicates honour "kept as it is" too: check them again (which
+            // Duplicates honor "kept as it is" too: check them again (which
             // also works this tab out again).
             self.start_dupes();
         } else {

@@ -107,7 +107,7 @@ pub fn probe(path: &str) -> SystemInfo {
 pub fn fs_usage(path: &Path) -> Result<FsUsage> {
     let c = CString::new(path.as_os_str().as_bytes()).context("path contains NUL")?;
     // SAFETY: `c` is a valid NUL-terminated string and `st` is a properly sized,
-    // zero-initialised out-parameter that statvfs fills in.
+    // zero-initialized out-parameter that statvfs fills in.
     let st = unsafe {
         let mut st: libc::statvfs = std::mem::zeroed();
         if libc::statvfs(c.as_ptr(), &mut st) != 0 {

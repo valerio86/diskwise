@@ -53,7 +53,7 @@ enum Command {
         /// Directory to scan.
         #[arg(default_value = DEFAULT_ROOT)]
         path: PathBuf,
-        /// Analyse a saved snapshot instead of scanning.
+        /// Analyze a saved snapshot instead of scanning.
         #[arg(long)]
         from: Option<PathBuf>,
         /// Your own rules file (TOML); its rules take priority over the built-in ones.
@@ -72,7 +72,7 @@ enum Command {
         #[arg(long)]
         cross_mounts: bool,
     },
-    /// Ask a local model what big folders no rule recognises are. Opt-in, and
+    /// Ask a local model what big folders no rule recognizes are. Opt-in, and
     /// nothing leaves this machine: only app and system data is described
     /// (path, size, last change, names of its largest items), never your own
     /// folders or any file's contents. Answers are unverified guesses: diskwise
@@ -84,13 +84,13 @@ enum Command {
         /// Use a saved snapshot (or a scan from diskwise's history) instead of scanning.
         #[arg(long)]
         from: Option<PathBuf>,
-        /// Your own rules file (TOML); what it recognises isn't explained.
+        /// Your own rules file (TOML); what it recognizes isn't explained.
         #[arg(long)]
         rules: Option<PathBuf>,
         /// At most this many folders, largest first.
         #[arg(long, default_value_t = 15)]
         limit: usize,
-        /// Only folders with at least this much unrecognised space (default 500 MB).
+        /// Only folders with at least this much unrecognized space (default 500 MB).
         #[arg(long, value_parser = parse_size_arg)]
         min_size: Option<u64>,
         /// Show exactly what would be sent, without asking a model.
@@ -103,7 +103,7 @@ enum Command {
         #[arg(long)]
         snippets: bool,
         /// Check the model instead: ask it about folders the rules already
-        /// recognise (described the same way) and compare its answers with
+        /// recognize (described the same way) and compare its answers with
         /// the rules'. Nothing is cached.
         #[arg(long, conflicts_with_all = ["fresh", "snippets"])]
         eval: bool,
@@ -139,8 +139,8 @@ enum Command {
         /// Your own rules file (TOML); its rules take priority over the built-in ones.
         #[arg(long)]
         rules: Option<PathBuf>,
-        /// Colours (default: as in the settings, else detected from the
-        /// terminal; NO_COLOR is honoured).
+        /// Colors (default: as in the settings, else detected from the
+        /// terminal; NO_COLOR is honored).
         #[arg(long, value_enum)]
         color: Option<tui::theme::ColorMode>,
         /// Also descend into other mounted filesystems.
@@ -1165,7 +1165,7 @@ fn run_transfer(
     if let Some(file) = export {
         if reqs.is_empty() {
             anyhow::bail!(
-                "nothing to export: no app or system folder with {} or more that the rules don't recognise",
+                "nothing to export: no app or system folder with {} or more that the rules don't recognize",
                 human_bytes(opts.min_bytes)
             );
         }
@@ -1274,7 +1274,7 @@ fn run_eval(
 
     let ruleset = load_rules(snap.platform(), rules)?;
     let findings = diskwise_core::analyze(snap, &ruleset, now());
-    // Recognised folders are often smaller than the ones worth explaining.
+    // Recognized folders are often smaller than the ones worth explaining.
     let min = if min_given {
         opts.min_bytes
     } else {
@@ -1283,7 +1283,7 @@ fn run_eval(
     let samples = eval::samples(snap, &findings, min, opts.items, opts.limit);
     if samples.is_empty() {
         anyhow::bail!(
-            "no recognised app or system folder of {} or more to check the model on",
+            "no recognized app or system folder of {} or more to check the model on",
             human_bytes(min)
         );
     }
@@ -1315,7 +1315,7 @@ fn run_eval(
         return Ok(());
     }
     println!(
-        "{} model on {} folders the rules recognise:\n",
+        "{} model on {} folders the rules recognize:\n",
         model.id(),
         sum.asked
     );
@@ -1380,7 +1380,7 @@ fn run_explain(
     let reqs = explain::candidates(snap, &ruleset, &findings, opts);
     if reqs.is_empty() {
         eprintln!(
-            "Nothing to explain: no app or system folder with {} or more that the rules don't recognise.",
+            "Nothing to explain: no app or system folder with {} or more that the rules don't recognize.",
             human_bytes(opts.min_bytes)
         );
         if json {

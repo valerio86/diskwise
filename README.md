@@ -1,6 +1,6 @@
 # diskwise
 
-A disk-space analyser for macOS and Linux: scan the whole drive, explain where
+A disk-space analyzer for macOS and Linux: scan the whole drive, explain where
 the space went (including the parts a normal folder walk can't see), and suggest
 safe ways to reclaim it.
 
@@ -13,7 +13,7 @@ safe ways to reclaim it.
 | 3a | Terminal UI (`diskwise tui`): browse, suggestions, move to Trash with verification | ✅ |
 | 3b | Desktop app (Tauri): treemap, suggestions, move to Trash | ✅ first version |
 | 4 | Duplicates (`diskwise dupes`, TUI tab, desktop section), older versions, cold data, growth over time (`versions`, `cold`, `growth`, Over time tab/section) | ✅ |
-| 5 | Optional local model to explain unrecognised folders (`diskwise explain`, Apple's on-device model) | ⏳ CLI done; accuracy check and UI next |
+| 5 | Optional local model to explain unrecognized folders (`diskwise explain`, Apple's on-device model) | ⏳ CLI done; accuracy check and UI next |
 
 ## Install
 
@@ -49,7 +49,7 @@ notices when it's done.
 curl -fsSL https://raw.githubusercontent.com/valerio86/diskwise/main/install.sh | sh -s -- --app
 ```
 
-The app is ad-hoc signed, not notarised by Apple (no Developer ID). Fetched
+The app is ad-hoc signed, not notarized by Apple (no Developer ID). Fetched
 with `curl` it isn't quarantined, so it opens normally; downloaded from the
 releases page in a browser, macOS blocks it the first time (right-click →
 Open, or `xattr -d com.apple.quarantine diskwise.app`). Give the app its own
@@ -94,7 +94,7 @@ works locally or over SSH:
 - **Suggestions** (opens here; `1`): the `suggest` list; Enter jumps to the item in the
   browser.
 - **Browse** (Tab or `2`): folders by size with bars. Items a suggestion covers are tagged
-  and colour-coded (blue safe, amber caution, pink review: checked for colour-vision deficiency); folders show how
+  and color-coded (blue safe, amber caution, pink review: checked for color-vision deficiency); folders show how
   much is cleanable inside them. The details pane says what an item is and how
   to clear it.
 - **Move to Trash** (`d`): always asks first, showing the exact paths, total,
@@ -114,11 +114,11 @@ works locally or over SSH:
   says a cold folder belongs here; `m` lists what's remembered. The Suggestions
   tab sums it up in a few lines above the list.
 - **Settings** (`5` or `,`): daily snapshots, which checks run, Over time
-  thresholds, colours, remembered choices. Saved as you change them.
+  thresholds, colors, remembered choices. Saved as you change them.
 - `s` sorts by size, name or oldest first; `r` rescans; `?` lists all keys.
-- **Colours** follow what the terminal supports: exact colours where
-  `COLORTERM=truecolor`, the 256-colour palette for `*-256color` terminals (and
-  macOS Terminal, iTerm, VS Code, …), the 16 standard colours for basic ones, and
+- **Colors** follow what the terminal supports: exact colors where
+  `COLORTERM=truecolor`, the 256-color palette for `*-256color` terminals (and
+  macOS Terminal, iTerm, VS Code, …), the 16 standard colors for basic ones, and
   none with `NO_COLOR` or `TERM=dumb` (inverse video and `█░` bars instead).
   Override with `--color auto|truecolor|256|16|none`. The selected row and text
   are readable on light and dark terminal themes alike.
@@ -138,7 +138,7 @@ than silently skipped.
 | Platform rules | Library caches, Xcode, Lightroom, Photos, … | apt/dnf/pacman caches, journald, Docker, snap, Flatpak, core dumps, … |
 
 Snapshots record the OS they were taken on, so a Linux server's snapshot can be
-copied to a Mac and analysed with `suggest --from` (with Linux rules). Checks that
+copied to a Mac and analyzed with `suggest --from` (with Linux rules). Checks that
 look at the live filesystem (`sibling`, `from`) don't match on the other machine,
 so those items fall through to more cautious suggestions.
 
@@ -169,9 +169,9 @@ cargo run -p diskwise-app -- ~/Library          # one folder
 cargo run -p diskwise-app -- --from disk.snapshot.json
 ```
 
-A treemap of the disk where only space a suggestion covers is coloured: blue
+A treemap of the disk where only space a suggestion covers is colored: blue
 safe to clean, amber safe after a step, pink your call. Untouched space stays
-grey, so the map lights up where you can reclaim space. Large folders show their
+gray, so the map lights up where you can reclaim space. Large folders show their
 contents in miniature, and miniatures fill from the bottom with the cleanable
 share deeper inside.
 
@@ -190,7 +190,7 @@ Two sections, as in the TUI (⌘1 / ⌘2):
 Moving to the Trash works as in the TUI (confirmation, refusals, verification),
 using the same core code. There's a List view with the same data as a table.
 
-The safety colours were checked with a colour-vision-deficiency validator in both
+The safety colors were checked with a color-vision-deficiency validator in both
 light and dark mode (the obvious green/amber pair fails for protanopia, so safe
 is blue). The app follows the system light/dark setting.
 
@@ -352,9 +352,9 @@ run` runs it now, as the system would. On macOS the job needs **Full Disk
 Access of its own** (the program it runs, as `schedule status` names it):
 without it, protected folders are left out, and the last run says so.
 
-## Explaining what no rule recognises
+## Explaining what no rule recognizes
 
-`diskwise explain` asks a **local** model what big folders no rule recognises
+`diskwise explain` asks a **local** model what big folders no rule recognizes
 are, and how to reclaim the space. It's opt-in (nothing runs unless you ask)
 and nothing leaves the machine. Two back ends, chosen with `--backend` (or in
 the settings; default `auto`: Apple's if available, else Ollama):
@@ -390,8 +390,8 @@ rules file (`--rules`): our wording, never "move to Trash". Answers are
 cached in diskwise's cache folder; `--fresh` asks again.
 
 **In the apps:** turn it on in Settings ("Explain folders no rule
-recognises"; off by default). The guesses are listed at the end of
-Suggestions under "Unrecognised folders", visibly apart from the
+recognizes"; off by default). The guesses are listed at the end of
+Suggestions under "Unrecognized folders", visibly apart from the
 suggestions: what a folder may be, who probably made it, and exactly what
 the model was told. There is nothing to do from a guess: no Trash button.
 
@@ -415,10 +415,10 @@ elsewhere it's left out and `explain` says so.
   `src/platform/`: per-OS facts as plain data (testable anywhere) plus the
   probe code compiled per OS.
 - `crates/diskwise-cli` — `diskwise` command-line tool and TUI (`src/tui/`:
-  `app.rs` state and behaviour, unit-tested without a terminal; `ui.rs` drawing,
-  tested by rendering to a text buffer; `theme.rs` colour detection)
+  `app.rs` state and behavior, unit-tested without a terminal; `ui.rs` drawing,
+  tested by rendering to a text buffer; `theme.rs` color detection)
 - `crates/diskwise-app` — Tauri desktop app: `src/session.rs` (everything the
   UI asks for, plain Rust and unit-tested), `src/main.rs` (Tauri commands and
   events), `ui/` (HTML/CSS/JS, no build step), `dev/` (preview harness, icon
   generator)
-- `dev/cells2png.py` — renders a TUI screen dump to PNG to check colours
+- `dev/cells2png.py` — renders a TUI screen dump to PNG to check colors

@@ -107,7 +107,7 @@ impl Finding {
     }
 }
 
-/// Analyse a snapshot. `rules` should be built for the snapshot's platform
+/// Analyze a snapshot. `rules` should be built for the snapshot's platform
 /// (`RuleSet::builtin_for(snap.platform())`). `now` is Unix seconds.
 ///
 /// Conditions that look at the filesystem (`sibling`, `from`) are evaluated on
