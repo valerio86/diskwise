@@ -357,7 +357,7 @@ fn main() -> Result<()> {
                 min_size,
             };
             // Ages count from the scan, not from now.
-            let report = diskwise_core::cold::find(&snap, snap.scanned_at, opts);
+            let report = diskwise_core::cold::find(&snap, snap.scanned_at, opts, &load_prefs());
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -400,8 +400,7 @@ fn main() -> Result<()> {
             let min_age = days.map_or(0, |d| (d * 86_400.0) as i64);
             let before = match days {
                 Some(_) => history::previous(&dir, &snap, min_age),
-                None => history::previous(&dir, &snap, 86_400)
-                    .or_else(|| history::previous(&dir, &snap, 0)),
+                None => history::baseline(&dir, &snap),
             };
             remember(&snap);
             let Some(before) = before else {
@@ -511,17 +510,7 @@ fn local(at: i64, fmt: &str) -> String {
     diskwise_core::local_time(at, fmt)
 }
 
-/// `~/Photos` for paths in your own home folder.
-fn tilde(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(h) if h.len() > 1 => match path.strip_prefix(h.trim_end_matches('/')) {
-            Some("") => "~".into(),
-            Some(rest) if rest.starts_with('/') => format!("~{rest}"),
-            _ => path.to_string(),
-        },
-        _ => path.to_string(),
-    }
-}
+use diskwise_core::overtime::tilde;
 
 fn print_versions(r: &diskwise_core::versions::Report, top: usize) {
     use diskwise_core::versions::NewestBy;

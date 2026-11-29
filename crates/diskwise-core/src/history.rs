@@ -140,6 +140,13 @@ pub fn previous(dir: &Path, snap: &Snapshot, min_age: i64) -> Option<Entry> {
         })
 }
 
+/// What to compare a fresh scan with by default: the latest scan made the
+/// same way at least a day before it (so other scans in between, which every
+/// command makes, don't hide a day's growth), else the one before it.
+pub fn baseline(dir: &Path, snap: &Snapshot) -> Option<Entry> {
+    previous(dir, snap, 86_400).or_else(|| previous(dir, snap, 0))
+}
+
 fn prune(dir: &Path, root: &str) {
     let saved = list(dir, root);
     let mut days = std::collections::HashSet::new();

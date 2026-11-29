@@ -18,9 +18,10 @@ use ratatui::widgets::{
     Wrap,
 };
 
-use super::app::{App, DupeState, Modal, Tab};
+use super::app::{App, DupeState, Modal, OtRow, Section, Tab};
 use super::theme::th;
 use diskwise_core::dupes::Action as DupeAction;
+use diskwise_core::overtime::signed;
 
 const DETAILS_HEIGHT: u16 = 8;
 const BAR_WIDTH: usize = 12;
@@ -84,12 +85,28 @@ pub fn draw(f: &mut Frame, app: &App) {
             draw_entry_details(f, app, details);
         }
         Tab::Suggestions => {
-            draw_suggestions(f, app, main);
+            // What changed over time, in short, above the list.
+            let lines = app.overtime_lines();
+            let [summary, list] = Layout::vertical([
+                Constraint::Length(if lines.is_empty() {
+                    0
+                } else {
+                    lines.len() as u16 + 1
+                }),
+                Constraint::Min(2),
+            ])
+            .areas(main);
+            draw_overtime_summary(f, &lines, summary);
+            draw_suggestions(f, app, list);
             draw_suggestion_details(f, app, details);
         }
         Tab::Duplicates => {
             draw_dupes(f, app, main);
             draw_dupe_details(f, app, details);
+        }
+        Tab::OverTime => {
+            draw_overtime(f, app, main);
+            draw_ot_details(f, app, details);
         }
     }
     draw_footer(f, app, footer);
@@ -134,6 +151,8 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
                 },
                 app.tab == Tab::Duplicates,
             ),
+            Span::raw("  "),
+            tab("Over time".into(), app.tab == Tab::OverTime),
             Span::styled("   tab to switch", muted()),
         ]),
         left,
@@ -207,6 +226,16 @@ fn draw_location(f: &mut Frame, app: &App, area: Rect) {
                 }
                 DupeState::Unavailable(why) => why.clone(),
                 DupeState::NotStarted => String::new(),
+            },
+        ),
+        Tab::OverTime => (
+            "What changed over time".to_string(),
+            match app.ot.as_ref().and_then(|o| o.growth.as_ref()) {
+                Some(g) => format!(
+                    "Compared with the scan of {} · information only · ⏎ shows an item in the browser",
+                    crate::date_time(g.since)
+                ),
+                None => "Information only · ⏎ shows an item in the browser".to_string(),
             },
         ),
     };
@@ -596,6 +625,301 @@ fn draw_suggestion_details(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+/// The Suggestions tab's "over time" lines, with where to see more.
+fn draw_overtime_summary(f: &mut Frame, lines: &[String], area: Rect) {
+    if lines.is_empty() {
+        return;
+    }
+    let mut out: Vec<Line> = lines
+        .iter()
+        .map(|l| Line::from(vec![Span::styled(" ◷ ", accent()), Span::raw(tilde_all(l))]))
+        .collect();
+    if let Some(last) = out.last_mut() {
+        last.push_span(Span::styled("   4 shows more", muted()));
+    }
+    f.render_widget(Paragraph::new(out), area);
+}
+
+fn draw_overtime(f: &mut Frame, app: &App, area: Rect) {
+    let Some(ot) = &app.ot else {
+        return;
+    };
+    let path_width = area.width.saturating_sub(10 + 12 + 28 + 2 * 3 + 2) as usize;
+    // Headings span the whole width: drawn over their (empty) table rows below.
+    let heading = |s: Section| -> Line<'static> {
+        let (title, empty) = match s {
+            Section::Growth => (
+                match &ot.growth {
+                    Some(g) => format!(
+                        "Grew since {}: {} → {} ({})",
+                        diskwise_core::overtime::short_date(g.since, g.now),
+                        human_bytes(g.before),
+                        human_bytes(g.after),
+                        signed(g.after as i64 - g.before as i64)
+                    ),
+                    None => "Growth".into(),
+                },
+                match &ot.growth {
+                    None => {
+                        " No earlier scan of this folder yet: the next scan will show what grew."
+                    }
+                    Some(g) if g.grew.is_empty() => " Nothing grew by 100 MB or more.",
+                    _ => "",
+                },
+            ),
+            Section::Versions => (
+                format!("Older versions · {}", human_bytes(ot.versions.older())),
+                if ot.versions.groups.is_empty() {
+                    " None found."
+                } else {
+                    ""
+                },
+            ),
+            Section::Cold => (
+                format!(
+                    "Unchanged for {}+ years · {}",
+                    ot.min_age_days / 365,
+                    human_bytes(ot.cold.total())
+                ),
+                if ot.cold.items.is_empty() {
+                    " Nothing big."
+                } else {
+                    ""
+                },
+            ),
+        };
+        Line::from(vec![
+            Span::styled(title, accent().bold()),
+            Span::styled(empty, muted()),
+        ])
+    };
+    let rows: Vec<Row> = app
+        .ot_rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let row = match *r {
+                OtRow::Heading(_) => return Row::new(vec![Cell::from("")]),
+                OtRow::Grew(j) => {
+                    let c = &ot.growth.as_ref().unwrap().grew[j];
+                    let what = if c.before == 0 {
+                        "new".to_string()
+                    } else {
+                        format!("was {}", human_bytes(c.before))
+                    };
+                    Row::new(vec![
+                        Cell::from(Line::from(signed(c.delta())).right_aligned()),
+                        Cell::from(Span::styled(what, muted())),
+                        Cell::from(middle_ellipsis(&tilde(&c.path), path_width)),
+                        Cell::from(Span::styled(
+                            format!("now {}", human_bytes(c.after)),
+                            muted(),
+                        )),
+                    ])
+                }
+                OtRow::Versions(j) => {
+                    let g = &ot.versions.groups[j];
+                    Row::new(vec![
+                        Cell::from(Line::from(human_bytes(g.older)).right_aligned()),
+                        Cell::from(Span::styled(
+                            format!("{} versions", g.versions.len()),
+                            muted(),
+                        )),
+                        Cell::from(middle_ellipsis(&tilde(&g.versions[0].path), path_width)),
+                        Cell::from(Span::styled(
+                            format!("newest: {}", g.versions[0].label),
+                            muted(),
+                        )),
+                    ])
+                }
+                OtRow::Cold(j) => {
+                    let c = &ot.cold.items[j];
+                    let what = if c.is_dir {
+                        format!("{} files", c.files)
+                    } else {
+                        "file".into()
+                    };
+                    Row::new(vec![
+                        Cell::from(Line::from(human_bytes(c.allocated)).right_aligned()),
+                        Cell::from(Span::styled(what, muted())),
+                        Cell::from(middle_ellipsis(
+                            &format!("{}{}", tilde(&c.path), if c.is_dir { "/" } else { "" }),
+                            path_width,
+                        )),
+                        Cell::from(Span::styled(
+                            format!(
+                                "last change {}{}",
+                                crate::local(c.newest_mtime, "%Y-%m"),
+                                if c.synced { " · synced" } else { "" }
+                            ),
+                            muted(),
+                        )),
+                    ])
+                }
+            };
+            if i == app.ot_sel {
+                row.style(th().selected())
+            } else {
+                row
+            }
+        })
+        .collect();
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(10),
+            Constraint::Length(12),
+            Constraint::Fill(1),
+            Constraint::Length(28),
+        ],
+    );
+    let sel = app.ot_row().map(|_| app.ot_sel);
+    let mut state = TableState::default().with_selected(sel);
+    f.render_stateful_widget(selection_table(table), area, &mut state);
+    for (i, r) in app.ot_rows.iter().enumerate() {
+        let OtRow::Heading(s) = *r else { continue };
+        let Some(y) = i.checked_sub(state.offset()) else {
+            continue;
+        };
+        if y as u16 >= area.height {
+            break;
+        }
+        // A blank line before every heading but the first, when there's room.
+        let row = Rect::new(
+            area.x + 2,
+            area.y + y as u16,
+            area.width.saturating_sub(2),
+            1,
+        );
+        f.render_widget(Clear, row);
+        f.render_widget(heading(s), row);
+    }
+}
+
+fn draw_ot_details(f: &mut Frame, app: &App, area: Rect) {
+    let (Some(ot), Some(row)) = (&app.ot, app.ot_row()) else {
+        f.render_widget(Paragraph::new("").block(section("Details")), area);
+        return;
+    };
+    let mut lines = Vec::new();
+    let title = match row {
+        OtRow::Heading(_) => "Details",
+        OtRow::Grew(j) => {
+            let c = &ot.growth.as_ref().unwrap().grew[j];
+            lines.push(Line::from(format!(
+                "  {} {} since the earlier scan ({} → {}).",
+                tilde(&c.path),
+                if c.before == 0 { "is new" } else { "grew" },
+                human_bytes(c.before),
+                human_bytes(c.after)
+            )));
+            for p in &c.parts {
+                lines.push(Line::from(Span::styled(
+                    format!("  {:>10}  {}", signed(p.delta()), tilde(&p.path)),
+                    muted(),
+                )));
+            }
+            "Grew"
+        }
+        OtRow::Versions(j) => {
+            let g = &ot.versions.groups[j];
+            let room = area.height.saturating_sub(3) as usize;
+            let start = app
+                .version_sel
+                .saturating_sub(room.saturating_sub(1))
+                .min(g.versions.len().saturating_sub(room));
+            for (i, v) in g.versions.iter().enumerate().skip(start).take(room) {
+                let (label, style) = if i < g.newest {
+                    ("newest", accent().bold())
+                } else if v.kept {
+                    ("kept", muted())
+                } else {
+                    ("older", Style::new().fg(th().review))
+                };
+                let pointer = if i == app.version_sel { "❯ " } else { "  " };
+                let mut notes = Vec::new();
+                if v.synced {
+                    notes.push("synced");
+                }
+                if v.reference.is_some() {
+                    notes.push("may be referred to");
+                }
+                let row = Line::from(vec![
+                    Span::styled(pointer, accent().bold()),
+                    Span::styled(format!("{label:<8}"), style),
+                    Span::styled(
+                        format!(
+                            "{}  {:>9}  ",
+                            crate::date(v.mtime),
+                            human_bytes(v.allocated)
+                        ),
+                        muted(),
+                    ),
+                    Span::raw(tilde(&v.path)),
+                    Span::styled(
+                        if notes.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  ({})", notes.join(", "))
+                        },
+                        muted(),
+                    ),
+                ]);
+                lines.push(if i == app.version_sel {
+                    row.style(Style::new().bold())
+                } else {
+                    row
+                });
+            }
+            lines.push(Line::from(Span::styled(
+                match g.by {
+                    diskwise_core::versions::NewestBy::Number => {
+                        "  Newest = highest version. Older ones are your call: one may be the only copy of something. p keeps one as it is."
+                    }
+                    diskwise_core::versions::NewestBy::Changed => {
+                        "  Newest = changed last. Older ones are your call: one may be the only copy of something. p keeps one as it is."
+                    }
+                },
+                muted(),
+            )));
+            "Versions"
+        }
+        OtRow::Cold(j) => {
+            let c = &ot.cold.items[j];
+            lines.push(Line::from(format!(
+                "  Nothing in {} has changed since {}.",
+                tilde(&c.path),
+                crate::date(c.newest_mtime)
+            )));
+            lines.push(Line::from(Span::styled(
+                "  If you don't need it on this disk, it could live on another drive. \"Unchanged\" means not modified: opening files doesn't count.",
+                muted(),
+            )));
+            lines.push(Line::from(Span::styled(
+                "  If an app such as Lightroom or Photos manages these files, move them from inside the app so it keeps track.",
+                muted(),
+            )));
+            if c.synced {
+                lines.push(Line::from(Span::styled(
+                    "  It's in (or holds) a synced folder: moving it removes it from the sync everywhere.",
+                    Style::new().fg(th().caution),
+                )));
+            }
+            lines.push(Line::from(Span::styled(
+                "  p: it belongs here (never listed again; m to undo).",
+                muted(),
+            )));
+            "Unchanged"
+        }
+    };
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(section(title)),
+        area,
+    );
+}
+
 /// What a duplicate copy's action is called, and its colour.
 fn dupe_label(i: usize, action: Option<DupeAction>) -> (&'static str, Style) {
     let Some(a) = action.filter(|_| i > 0) else {
@@ -865,6 +1189,15 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
                 ("⏎", "show"),
                 ("?", "help"),
             ]),
+            Tab::OverTime => key_hints(&[
+                ("↑↓", "move"),
+                ("←→", "version"),
+                ("⏎", "show in browser"),
+                ("p", "keep / belongs here"),
+                ("m", "remembered"),
+                ("r", "rescan"),
+                ("?", "help"),
+            ]),
         }),
     };
     f.render_widget(line, area);
@@ -897,8 +1230,8 @@ fn draw_modal(f: &mut Frame, modal: &Modal) {
                 "Keys".to_string(),
                 Text::from(vec![
                     row(
-                        "tab  1  2  3",
-                        "switch between Suggestions, Browse and Duplicates",
+                        "tab  1  2  3  4",
+                        "switch between Suggestions, Browse, Duplicates, Over time",
                     ),
                     row("↑ ↓  j k", "move (PgUp / PgDn move faster)"),
                     row("⏎ → l", "open folder · show suggestion in the browser"),
@@ -921,6 +1254,13 @@ fn draw_modal(f: &mut Frame, modal: &Modal) {
                     row("i", "mark a folder's duplicates as intentional"),
                     row("d", "do what's chosen for the group (asks first)"),
                     row("m", "what's remembered (x forgets a choice)"),
+                    Line::from(""),
+                    Line::from(Span::styled("Over time", Style::new().bold())),
+                    row("← →", "pick a version of a file"),
+                    row(
+                        "p",
+                        "keep an older version as it is · a cold folder belongs here",
+                    ),
                     Line::from(""),
                     Line::from(vec![
                         Span::styled("● safe", safety_style(Safety::Safe)),
@@ -1288,6 +1628,16 @@ mod tests {
             app.copy_sel = 1;
             show("dupes-near", &app);
         }
+        app.refresh_overtime();
+        app.tab = Tab::Suggestions;
+        show("suggestions-overtime", &app);
+        app.tab = Tab::OverTime;
+        show("overtime", &app);
+        app.move_ot(1);
+        app.move_version(1);
+        show("overtime-version", &app);
+        app.select_last();
+        show("overtime-cold", &app);
     }
 
     #[test]

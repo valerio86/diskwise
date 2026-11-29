@@ -18,6 +18,7 @@ use diskwise_core::scan::ScanProgress;
 use diskwise_core::{DEFAULT_ROOT, RuleSet, ScanOptions, Snapshot};
 use serde::Serialize;
 use session::dupes::{DupePlan, DupesView, KeeperResult};
+use session::overtime::OverTimeView;
 use session::{Plan, Session, Summary, TrashResult, View};
 use tauri::{AppHandle, Emitter, State};
 
@@ -123,10 +124,30 @@ struct DupeProgressEvent {
     total: u64,
 }
 
+/// Work out the Over time section again, outside the session lock (it stats
+/// files and reads a saved scan), then tell the UI.
+fn refresh_overtime(app: &AppHandle, state: &Arc<AppState>) {
+    let Some((snap, prefs)) = lock(&state.session).as_ref().map(|s| s.overtime_job()) else {
+        return;
+    };
+    let ot = session::overtime::compute(&snap, &prefs);
+    if let Some(s) = lock(&state.session).as_mut()
+        // A rescan may have replaced the session meanwhile.
+        && s.snap.scanned_at == snap.scanned_at
+        && s.snap.root == snap.root
+    {
+        s.set_overtime(ot);
+    }
+    let _ = app.emit("overtime-done", ());
+}
+
 /// Look for duplicates in the background on a copy of the scan. Progress
 /// arrives as `dupes-progress` events and the end as `dupes-done`; a check
 /// started later (or a rescan) makes this one's result be ignored.
 fn check_dupes(app: &AppHandle, state: &Arc<AppState>) {
+    // Whatever changed the duplicates (a scan, a Trash move, a choice) changes
+    // what's over time too; that part is quick, so it's done right here.
+    refresh_overtime(app, state);
     let Some(job) = lock(&state.session).as_mut().and_then(|s| s.begin_dupes()) else {
         let _ = app.emit("dupes-done", ());
         return;
@@ -330,6 +351,30 @@ async fn dupe_forget(
 }
 
 #[tauri::command]
+async fn overtime(state: State<'_, Arc<AppState>>) -> Result<OverTimeView, String> {
+    with_session(&state, |s| s.overtime_view())
+}
+
+/// Keep an older version as it is, or a cold folder here; then check again
+/// (duplicates share the remembered choices).
+#[tauri::command]
+async fn overtime_keep(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    kind: String,
+) -> Result<(), String> {
+    with_session(&state, |s| s.overtime_keep(&path, &kind))??;
+    if kind == "version" {
+        // Duplicates honour "kept as it is" too (this also refreshes Over time).
+        check_dupes(&app, &state);
+    } else {
+        refresh_overtime(&app, &state);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn dupe_plan(state: State<'_, Arc<AppState>>, id: String) -> Result<DupePlan, String> {
     with_session(&state, |s| s.dupe_plan(&id))
 }
@@ -411,6 +456,8 @@ fn main() {
             dupe_remembered,
             dupe_forget,
             dupe_plan,
+            overtime,
+            overtime_keep,
             dupe_apply
         ])
         .run(tauri::generate_context!())

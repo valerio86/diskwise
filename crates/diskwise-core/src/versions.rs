@@ -108,6 +108,82 @@ pub(crate) struct Parsed {
     pub label: String,
     /// The version number, if the only marker is one.
     pub number: Option<Vec<u64>>,
+    /// A clear version number (`v2`, `version 3`, `4.3.0`): a version
+    /// wherever the files are (installers move around). Otherwise only files
+    /// in one folder are versions of each other.
+    pub strong: bool,
+    /// Only dates or bare two-part numbers: versions only for backups and
+    /// archives (`Catalog_2025-11-07.zip`), else a series of documents.
+    pub weak: bool,
+}
+
+/// Where dated names are backups (versions of one thing), not a series.
+const BACKUP_EXTS: &[&str] = &[
+    "zip",
+    "7z",
+    "rar",
+    "tar",
+    "tar.gz",
+    "tar.bz2",
+    "tar.xz",
+    "tar.zst",
+    "tgz",
+    "gz",
+    "bz2",
+    "xz",
+    "zst",
+    "bak",
+    "backup",
+    "old",
+    "sql",
+    "dump",
+    "db",
+    "sqlite",
+    "lrcat",
+    "dmg",
+    "sparseimage",
+];
+
+/// Which parsed names are versions of one another: same name without
+/// markers, in one folder (or anywhere, for clear version numbers), with at
+/// least two different markers. Indices into `parsed`, one Vec per group.
+pub(crate) fn groups(parsed: &[&Parsed]) -> Vec<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..parsed.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut first: HashMap<Key, usize> = HashMap::new();
+    for (i, p) in parsed.iter().enumerate() {
+        let (_, base, ext) = &p.key;
+        let mut keys = vec![p.key.clone()];
+        if p.strong {
+            keys.push((String::new(), base.clone(), ext.clone()));
+        }
+        for k in keys {
+            let j = *first.entry(k).or_insert(i);
+            let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+            parent[a] = b;
+        }
+    }
+    let mut by_root: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..parsed.len() {
+        let r = root(&mut parent, i);
+        by_root.entry(r).or_default().push(i);
+    }
+    let mut out: Vec<Vec<usize>> = by_root
+        .into_values()
+        .filter(|g| g.iter().any(|&i| parsed[i].label != parsed[g[0]].label))
+        .filter(|g| {
+            !g.iter().all(|&i| parsed[i].weak) || BACKUP_EXTS.contains(&parsed[g[0]].key.2.as_str())
+        })
+        .collect();
+    out.iter_mut().for_each(|g| g.sort_unstable());
+    out.sort();
+    out
 }
 
 /// Camera, phone and screenshot names: the numbers in them are the identity.
@@ -145,21 +221,33 @@ pub(crate) fn parse(path: &str) -> Option<Parsed> {
     let lower = name.to_lowercase();
     let (stem, ext) = split_ext(&lower);
     let stem = strip_numbered(stem);
+    // `IMG_2097`, `Screenshot 2026-…`, `scan 3`: the prefix, then a number.
+    // Not `Photo book final` or `Capture One v12`.
     if CAPTURES.iter().any(|c| {
-        stem.strip_prefix(c)
-            .is_some_and(|rest| rest.chars().next().is_none_or(|ch| !ch.is_alphabetic()))
+        stem.strip_prefix(c).is_some_and(|rest| {
+            rest.trim_start_matches(' ')
+                .chars()
+                .next()
+                .is_none_or(|ch| ch.is_ascii_digit() || ch == '_' || ch == '-')
+        })
     }) {
         return None;
     }
     let tokens = tokenize(stem);
     let mut kinds: Vec<Kind> = vec![Kind::Name; tokens.len()];
+    let mut date_part = vec![false; tokens.len()];
     let mut i = 0;
     while i < tokens.len() {
         // Dates: one token (20251107, 2025.11.07) or three (2025 11 07),
         // optionally followed by a time (1745, 17 45, 174530).
         if let Some(n) = date_at(&tokens, i) {
             let mut end = i + n;
-            end += time_at(&tokens, end);
+            let time = time_at(&tokens, end);
+            // Joined with "-" in the label: the date's own parts after its first.
+            for d in &mut date_part[i + 1..i + n] {
+                *d = true;
+            }
+            end += time;
             let first = !tokens[..i].iter().any(|t| has_letter(t));
             let kind = if first { Kind::Name } else { Kind::Date };
             for k in &mut kinds[i..end] {
@@ -219,11 +307,16 @@ pub(crate) fn parse(path: &str) -> Option<Parsed> {
     if base.chars().filter(|c| c.is_alphabetic()).count() < 3 {
         return None;
     }
-    let label = markers
-        .iter()
-        .map(|&i| tokens[i].as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
+    // Runs of date and time tokens read as dates again: `2026-08-02 1518`.
+    let mut label = String::new();
+    for (n, &i) in markers.iter().enumerate() {
+        if n > 0 {
+            let prev = markers[n - 1];
+            let in_date = kinds[i] == Kind::Date && kinds[prev] == Kind::Date && prev + 1 == i;
+            label.push(if in_date && date_part[i] { '-' } else { ' ' });
+        }
+        label.push_str(&tokens[i]);
+    }
     let numbered: Vec<usize> = markers
         .iter()
         .copied()
@@ -253,15 +346,15 @@ pub(crate) fn parse(path: &str) -> Option<Parsed> {
         let t = tokens[i].as_str();
         t.starts_with('v') || t.split('.').count() >= 3 || (i > 0 && kinds[i - 1] == Kind::Number)
     });
-    let folder = if strong {
-        String::new()
-    } else {
-        dir.to_string()
-    };
+    // Only dates or bare two-part numbers: as likely a series (monthly
+    // statements, `Lecture 3.1`…`3.4`) as versions.
+    let weak = !strong && markers.iter().all(|&i| kinds[i] != Kind::Word);
     Some(Parsed {
-        key: (folder, base, ext.to_string()),
+        key: (dir.to_string(), base, ext.to_string()),
         label,
         number,
+        strong,
+        weak,
     })
 }
 
@@ -400,19 +493,15 @@ fn version_number(t: &str) -> bool {
 /// Paths of candidates whose version key another candidate (of another
 /// version) shares.
 pub(crate) fn sharing_a_key(files: &[LargeFile]) -> std::collections::HashSet<String> {
-    let mut by_key: HashMap<Key, Vec<(&str, String)>> = HashMap::new();
-    for f in files {
-        if let Some(p) = parse(&f.path) {
-            by_key.entry(p.key).or_default().push((&f.path, p.label));
-        }
-    }
-    by_key
-        .into_values()
-        .filter(|v| {
-            let first = &v[0].1;
-            v.iter().any(|(_, l)| l != first)
-        })
-        .flat_map(|v| v.into_iter().map(|(p, _)| p.to_string()))
+    let parsed: Vec<(&str, Parsed)> = files
+        .iter()
+        .filter_map(|f| parse(&f.path).map(|p| (f.path.as_str(), p)))
+        .collect();
+    let refs: Vec<&Parsed> = parsed.iter().map(|(_, p)| p).collect();
+    groups(&refs)
+        .into_iter()
+        .flatten()
+        .map(|i| parsed[i].0.to_string())
         .collect()
 }
 
@@ -429,13 +518,10 @@ pub fn find(snap: &Snapshot, prefs: &Prefs) -> Report {
         .iter()
         .filter_map(|f| parse(&f.path).map(|p| (f, p)))
         .collect();
-    let mut by_key: HashMap<Key, Vec<(&LargeFile, Parsed)>> = HashMap::new();
-    for (f, p) in parsed {
-        by_key.entry(p.key.clone()).or_default().push((f, p));
-    }
-    let groups: Vec<Vec<(&LargeFile, Parsed)>> = by_key
-        .into_values()
-        .filter(|g| g.iter().any(|(_, p)| p.label != g[0].1.label))
+    let refs: Vec<&Parsed> = parsed.iter().map(|(_, p)| p).collect();
+    let groups: Vec<Vec<(&LargeFile, Parsed)>> = groups(&refs)
+        .into_iter()
+        .map(|g| g.into_iter().map(|i| parsed[i].clone()).collect())
         .collect();
     // Still there and unchanged since the scan.
     let changed = std::sync::atomic::AtomicU64::new(0);
@@ -486,7 +572,7 @@ pub fn find(snap: &Snapshot, prefs: &Prefs) -> Report {
                         label: p.label,
                         kept: prefs.is_kept(&f.path),
                         synced: synced(&f.path),
-                        reference: refs.reason(&f.path, &protection),
+                        reference: refs.reason(&f.path, true, &protection),
                     },
                     p.number,
                 )
@@ -548,45 +634,81 @@ mod tests {
         parse(p).map(|p| p.label).unwrap_or_default()
     }
 
+    /// Whether these files form exactly one group of versions.
+    fn grouped(paths: &[&str]) -> bool {
+        let parsed: Vec<Parsed> = paths.iter().filter_map(|p| parse(p)).collect();
+        if parsed.len() != paths.len() {
+            return false;
+        }
+        let refs: Vec<&Parsed> = parsed.iter().collect();
+        groups(&refs) == vec![(0..paths.len()).collect::<Vec<_>>()]
+    }
+
     #[test]
     fn version_numbers_group_across_folders() {
-        let a = key("/Users/x/Downloads/software/skype-ubuntu-precise_4.3.0.37-1_i386.deb");
-        let b = key("/Users/x/Old/skype-ubuntu-precise_4.2.0.13-1_i386.deb");
-        assert!(a.is_some());
-        assert_eq!(a, b);
+        assert!(grouped(&[
+            "/Users/x/Downloads/software/skype-ubuntu-precise_4.3.0.37-1_i386.deb",
+            "/Users/x/Old/skype-ubuntu-precise_4.2.0.13-1_i386.deb",
+        ]));
         assert_eq!(label("/a/Foo-3.1.dmg"), "3.1");
-        assert_eq!(key("/a/Foo-3.1.0.dmg"), key("/b/Foo-3.4.0.dmg"));
-        assert_eq!(key("/a/Foo-3.1.dmg"), key("/a/Foo-3.4.dmg"));
-        // Two bare numbers may be a section or a day: only in one folder.
-        assert_ne!(key("/Bio/Lecture 3.1.pdf"), key("/Chem/Lecture 3.4.pdf"));
-        assert_ne!(key("/a/Meeting 11.07.pdf"), key("/b/Meeting 12.03.pdf"));
-        assert_eq!(key("/a/Foo v3.1.dmg"), key("/b/Foo v3.4.dmg"));
+        assert!(grouped(&["/a/Foo-3.1.0.dmg", "/b/Foo-3.4.0.dmg"]));
+        assert!(grouped(&["/a/Foo v3.1.dmg", "/b/Foo v3.4.dmg"]));
+        assert!(grouped(&["/a/Report v2.pdf", "/a/Report v3.pdf"]));
+        assert!(grouped(&["/a/Report_v2.pdf", "/b/Report version 3.pdf"]));
+        assert_eq!(parse("/a/Foo-3.10.dmg").unwrap().number, Some(vec![3, 10]));
+        assert_eq!(key("/a/Foo-1.0.tar.gz").unwrap().2, "tar.gz");
+        // Two bare numbers may be a section or a day: never across folders,
+        // and in one folder only for backups and archives.
+        assert!(!grouped(&["/Bio/Lecture 3.1.pdf", "/Chem/Lecture 3.4.pdf"]));
+        assert!(!grouped(&["/a/Lecture 3.1.pdf", "/a/Lecture 3.4.pdf"]));
+        assert!(!grouped(&["/a/Meeting 11.07.pdf", "/b/Meeting 12.03.pdf"]));
+        assert!(grouped(&["/a/Foo-3.1.dmg", "/a/Foo-3.4.dmg"]));
         // A part too big for a date never panics.
         assert_eq!(parse("/d/data-2025.1.12345678901.bin"), None);
         assert_eq!(parse("/d/a_99999999999.1.2025.pdf"), None);
-        assert_eq!(key("/a/Report v2.pdf"), key("/a/Report v3.pdf"));
-        assert_eq!(key("/a/Report_v2.pdf"), key("/b/Report version 3.pdf"));
-        assert_eq!(parse("/a/Foo-3.10.dmg").unwrap().number, Some(vec![3, 10]));
-        assert_eq!(key("/a/Foo-1.0.tar.gz").unwrap().2, "tar.gz");
     }
 
     #[test]
     fn words_and_dates_only_in_one_folder() {
-        assert_eq!(key("/a/Thesis final.docx"), key("/a/Thesis draft2.docx"));
-        assert_eq!(key("/a/Thesis final.docx"), key("/a/Thesis copy.docx"));
-        assert_ne!(key("/a/Thesis final.docx"), key("/b/Thesis draft.docx"));
+        assert!(grouped(&[
+            "/a/Thesis final.docx",
+            "/a/Thesis draft2.docx",
+            "/a/Thesis copy.docx"
+        ]));
+        assert!(!grouped(&["/a/Thesis final.docx", "/b/Thesis draft.docx"]));
+        // Mixed markers in one folder still meet.
+        assert!(grouped(&["/a/Thesis v2.docx", "/a/Thesis final.docx"]));
         let c = "/L/Old Lightroom Catalogs/Lightroom Catalog-v13-3_2025-11-07 1745.zip";
         let d = "/L/Old Lightroom Catalogs/Lightroom Catalog-v13-3_2026-08-02 1518.zip";
-        assert_eq!(key(c), key(d));
-        assert_ne!(label(c), label(d));
-        assert_eq!(
-            key("/t/USTopo_North_Sanford_20100125.pdf"),
-            key("/t/USTopo_North_Sanford_20230428.pdf")
-        );
+        assert!(grouped(&[c, d]));
+        assert_eq!(label(c), "v13 2025-11-07 1745");
+        // Dated backups are versions; dated documents are a series.
+        assert!(grouped(&[
+            "/b/Catalog_2025-11-07.zip",
+            "/b/Catalog_2026-01-02.zip"
+        ]));
+        assert!(!grouped(&[
+            "/s/Statement 2025-01-31.pdf",
+            "/s/Statement 2025-02-28.pdf",
+            "/s/Statement 2025-03-31.pdf",
+        ]));
+        assert!(!grouped(&[
+            "/t/USTopo_North_Sanford_20100125.pdf",
+            "/t/USTopo_North_Sanford_20230428.pdf"
+        ]));
         assert_eq!(
             label("/d/3363_WANG FINALS_stamped_1.5.2022 (1).pdf"),
             label("/d/3363_WANG FINALS_stamped_1.5.2022.pdf")
         );
+        // Ordinary names that start like a camera's still parse.
+        assert!(grouped(&[
+            "/p/Photo book final.pdf",
+            "/p/Photo book draft.pdf"
+        ]));
+        assert!(grouped(&[
+            "/p/Capture One catalog v12.zip",
+            "/p/Capture One catalog v13.zip"
+        ]));
     }
 
     #[test]

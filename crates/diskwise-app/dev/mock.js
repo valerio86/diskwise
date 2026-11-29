@@ -7,6 +7,7 @@
 //   &mode=list               list view             &trash=/path  open the trash dialog
 //   &tab=dupes&dupe=3        a duplicate group (by position)  &live=1  as if freshly scanned
 //   &dupeplan=1  its confirmation   &intentional=1  the folder chooser   &offer=1  "remember this?"
+//   &tab=overtime&ot=v:/path  an Over time item ("g:", "v:" or "c:" and its path)
 "use strict";
 (() => {
   const F = window.FIXTURE;
@@ -23,6 +24,8 @@
       setTimeout(() => (listeners["dupes-done"] || []).forEach((cb) => cb({ payload: null })), 60);
     },
     dupes: () => F.dupes,
+    overtime: () => F.overtime,
+    overtime_keep: () => null,
     dupe_set_action: ({ id, path, action }) => {
       const c = F.dupes.groups.find((g) => g.id === id).copies.find((x) => x.path === path);
       c.action = action;
@@ -104,6 +107,10 @@
         F.dupes.remembered = 2;
         renderDupes();
         showRemembered();
+      }
+      if (q.get("ot")) {
+        await refreshOverTime();
+        showOt(q.get("ot"));
       }
       if (q.get("offer")) offerFolderOrder({ prefer: g.copies[0].path.replace(/\/[^/]+$/, ""), over: g.copies[1].path.replace(/\/[^/]+$/, "") });
     }, 150);

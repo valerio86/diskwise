@@ -49,6 +49,9 @@ pub use act::Step as PlanItem;
 impl App {
     /// Start (or restart) checking for duplicates in the background.
     pub fn start_dupes(&mut self) {
+        // Whatever changed the duplicates (a scan, a Trash move, a choice
+        // forgotten) changes what's over time too; that part is quick.
+        self.refresh_overtime();
         if !self.live {
             self.dupe_state = DupeState::Unavailable(
                 "Duplicates are checked on a fresh scan only: press r to scan again.".into(),
@@ -181,7 +184,7 @@ impl App {
         self.copy_sel = step(self.copy_sel, delta, n);
     }
 
-    fn save_prefs(&mut self) {
+    pub(super) fn save_prefs(&mut self) {
         if let Some(path) = &self.prefs_path
             && let Err(e) = self.prefs.save(path)
         {

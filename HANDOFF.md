@@ -13,11 +13,11 @@ how to use it; this file covers how to work on it and what's next.
 | — | Linux support (CI on Ubuntu + macOS) | done |
 | 3a | Terminal UI `diskwise tui` | done |
 | 3b | Desktop app (Tauri 2), `crates/diskwise-app` | first version done |
-| 4 | Duplicates, older versions, growth ("correlation" findings) | **in progress**: duplicates done (4.1, 4.2, open points); 4.3 core + CLI done, UIs await the user's call |
+| 4 | Duplicates, older versions, growth ("correlation" findings) | done: duplicates (4.1, 4.2), 4.3 versions/cold/growth in core, CLI, TUI and desktop |
 | 5 | Optional local LLM to explain unrecognised folders | planned below |
 
 Four code reviews have been done and every finding fixed (commits 1ad8f48,
-0b0d063, 5b46a11, the 4.2 review after 92f8fc4, and the 4.3 review). 117 tests; clippy clean on macOS, Linux and the app.
+0b0d063, 5b46a11, the 4.2 review after 92f8fc4, and two 4.3 reviews). 121 tests; clippy clean on macOS, Linux and the app.
 
 ## Decisions already made (don't relitigate)
 
@@ -289,12 +289,49 @@ Still open:
 - A hands-on click-through of the TUI and desktop Duplicates (Trash, store
   once, keep this one instead, intentional, forget).
 
-### 4.3 older versions, cold data, growth: core + CLI done (2026-11-28)
+### 4.3 older versions, cold data, growth: done (2026-11-28)
 
 Built after running candidate logic over ~ and looking at real cases first
 (the way the user likes to decide). Information only everywhere: nothing is
-moved or deleted. **Not in the TUI or desktop app yet**: where they go is the
-user's call (see "Decide with the user" below).
+moved or deleted.
+
+UIs (the user's choices, 2026-11-28): **both** an "Over time" tab (TUI key 4;
+desktop section) with Growth / Older versions / Unchanged, **and** a few
+summary lines on Suggestions (TUI: above the list, "4 shows more"; desktop:
+in the totals, each a link into Over time). Shared logic and wording live in
+core `overtime.rs` (`check`, `growth_line`, `versions_line`, `cold_line`), so
+the two UIs say the same. Refreshed (synchronously, it's quick) wherever
+duplicates are re-checked: TUI `start_dupes`, desktop `check_dupes` (which
+emits `overtime-done`). ⏎ / "Show on map" reveals in Browse, where the Trash
+works with the usual checks; Over time itself never acts. TUI headings span
+the row: drawn over empty table rows using `TableState::offset`.
+- **Keep here** (user's choice for cold data): `Prefs::keep_here` (in the same
+  duplicates.json), remembered as `here:<path>`, undone in the shared
+  remembered list. A kept folder and everything in it is skipped; a folder
+  *holding* one is looked inside instead of listed whole. Older versions use
+  the existing `Prefs::keep` ("kept as it is").
+- **Catalog references by file kind** (user agreed): `refs.rs` PROJECTS carry
+  the kinds each catalog can refer to (Lightroom/Capture One: photo, raw,
+  video, sidecars; video editors: video/audio/images; LaTeX: images, pdf,
+  tex/bib/sty…; Xcode: code/assets). A *file* outside those kinds is never
+  flagged by a catalog near it (folders still are: they may hold anything);
+  links still flag anything. Fixed the Lightroom backup zips being flagged.
+- Visual QA: TUI `render_real_snapshot` now also shows suggestions-overtime,
+  overtime, overtime-version, overtime-cold; `DISKWISE_HISTORY=<dir>` points
+  the test (and the desktop fixture writer) at saved scans for growth. Desktop
+  `dev/preview.sh … 'tab=overtime&ot=v:<path>'` (g:/v:/c: + path).
+- `dupes::tests` write helper now `sync_all`s: APFS allocates lazily, which
+  made `apfs_clones_free_nothing` flaky (seen twice).
+- Second 4.3 review (UIs) found 8, all fixed: only the first project file in
+  a folder was checked (now all, sorted); Blender files couldn't refer to
+  .blend libraries and Xcode lists were thin (Xcode now refers to anything;
+  files without an extension always may be referred to); dated/numbered
+  series reported as versions; TUI `p` on a version didn't re-check
+  duplicates (both honour `Prefs::keep`); mixed markers in one folder never
+  met; capture prefixes swallowed ordinary names; the desktop computed Over
+  time while holding the session lock (now `overtime_job` → compute →
+  `set_overtime`, and "keep here" no longer re-hashes duplicates); the growth
+  line said "most of the growth" when the folder shrank overall.
 
 - **Older versions** (`versions.rs`, `diskwise versions`). Name parsing is
   hand-rolled (no regex crate): tokens split on separators, dots kept inside
@@ -305,18 +342,22 @@ user's call (see "Decide with the user" below).
   screenshot prefixes (`IMG_`, `PXL_`, `Screenshot`…), plain numbers
   (scanned pages `News 1942 00363`, IDs), `(n)` suffixes (`Photos-001 (12)`
   are export *parts*, not versions), dates at the start (monthly statements).
-  The leftover name needs 3+ letters. A clear number (`v`-prefixed, 3+ parts,
-  `version N`) groups across folders; bare 2-part numbers, words and dates
-  only within one folder (`Lecture 3.1` in two courses isn't a version).
+  The leftover name needs 3+ letters. Grouping (`versions::groups`, a
+  union-find): files meet if they share (folder, name, ext); a clear number
+  (`v`-prefixed, 3+ parts, `version N`) also joins across folders. A group
+  whose names carry *only* dates or bare 2-part numbers is a series (monthly
+  statements, `Lecture 3.1`…`3.4`, the USGS topo editions), not versions,
+  unless it's a backup/archive kind (`BACKUP_EXTS`: zip, tar.*, dmg, lrcat,
+  sql, bak…). Capture prefixes only count when followed by a number, `_` or
+  `-` (`Photo book final.pdf` parses).
   Same label = same version (`v2`, `v2 (1)` are re-downloads: dupes' job).
   Newest = highest number if every name has only a number, else last
   changed; the rest are **review**, never preselected. `Prefs::is_kept`
   (keep + intentional folders from duplicates) applies. Synced and
   reference flags reuse `dupes::refs` (now `pub(crate)`).
   First naive pass on ~ found 91 groups, nearly all noise (camera names,
-  scanned pages, export parts); the final rules find 3 real ones (208 MB):
-  stilson-road USGS topo editions (keep: historical), two old Lightroom
-  catalog zips, two Skype .debs.
+  scanned pages, export parts); the final rules find 2 real ones (104 MB):
+  two old Lightroom catalog zips and two Skype .debs.
 - **Scan change**: `large_files` now also keeps files that share a version
   key with another (not only size collisions). `SNAPSHOT_VERSION` 6;
   `versions` needs 6, dupes still 5. `dupes::find` filters to size
@@ -354,21 +395,13 @@ user's call (see "Decide with the user" below).
   and passed in 7 reruns (with and without these changes): an APFS
   private-size timing flake, pre-existing.
 
-Decide with the user (next step):
-- **Where versions / cold / growth go in the UIs**: more sections of the
-  Duplicates tab, or their own tab ("Over time"? growth + cold), or growth
-  as a line in the Suggestions totals ("+3.2 GB since last week, mostly …").
-- **Cold data and precious folders**: ~/Photos dominates, and moving those
-  folders outside Lightroom breaks the catalog. Options: a remembered "keep
-  here" per folder (like intentional duplicates), detect a .lrcat anywhere
-  that manages them, or skip folders a catalog owns. Keep the wording gentle:
-  these are personal photo folders, not clutter.
-- Whether old Lightroom catalog zips should be flagged "something may refer
-  to it" (they are because the catalog is one folder up: arguably noise for
-  .zip backups).
-- Possible follow-up seen in the data: `foo.tif` next to/elsewhere from
-  `foo.tif.gz` (an uncompressed copy of an archive) — e.g. a 100 MB
-  B593505905635.tif in Downloads whose .tif.gz is in stilson-road.
+Open follow-ups for 4.3:
+- Possible: `foo.tif` next to/elsewhere from `foo.tif.gz` (an uncompressed copy
+  of an archive), e.g. a 100 MB B593505905635.tif in Downloads whose .tif.gz
+  is in stilson-road.
+- Growth from the desktop app on the whole disk vs CLI scans of ~ are different
+  roots: each compares only with its own history (by design).
+- A hands-on click-through of the Over time tab/section by the user.
 
 How the user likes to work (from 4.1–4.3, worth keeping):
 - **Show concrete examples from their own disk before settling a policy**

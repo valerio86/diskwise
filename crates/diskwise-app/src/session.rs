@@ -9,6 +9,7 @@ use diskwise_core::{Finding, NodeKind, RuleSet, Snapshot, analyze, human_bytes};
 use serde::Serialize;
 
 pub mod dupes;
+pub mod overtime;
 use dupes::{DupeStatus, GroupState};
 
 /// One scan plus its analysis, with lookups rebuilt whenever either changes.
@@ -39,6 +40,8 @@ pub struct Session {
     dupe_cache: Option<std::path::PathBuf>,
     /// Keepers and actions chosen this session, re-applied after each check.
     choices: diskwise_core::dupes::Choices,
+    // ── Over time ──
+    ot: Option<diskwise_core::overtime::OverTime>,
 }
 
 #[derive(Serialize)]
@@ -195,6 +198,7 @@ impl Session {
             prefs_problem: None,
             dupe_cache: dupes::cache_location(),
             choices: Default::default(),
+            ot: None,
         };
         if let Some(path) = dupes::prefs_location() {
             match diskwise_core::dupes::Prefs::load(&path) {
@@ -657,7 +661,7 @@ mod tests {
     }
 
     /// A Linux home with a pip cache (safe), a venv (caution) and documents.
-    fn session(root: &str) -> Session {
+    pub(super) fn session(root: &str) -> Session {
         let tree = n(
             root,
             NodeKind::Dir,
@@ -925,6 +929,7 @@ mod tests {
         let report = diskwise_core::dupes::find(&job.snap, None, None, &job.prefs);
         live.finish_dupes(job.generation, report);
         let dupes = live.dupes_view();
+        let overtime = live.overtime_view();
         let s = Session::new(snap, rules, 1_795_000_000, false);
         let summary = s.summary();
         // Every folder down to a few levels, plus each suggestion's folder.
@@ -955,10 +960,11 @@ mod tests {
             .filter_map(|p| s.view(Some(&p)).map(|v| (p, v)))
             .collect();
         let js = format!(
-            "window.FIXTURE = {{ summary: {}, views: {}, dupes: {} }};\n",
+            "window.FIXTURE = {{ summary: {}, views: {}, dupes: {}, overtime: {} }};\n",
             serde_json::to_string(&summary).unwrap(),
             serde_json::to_string(&views).unwrap(),
-            serde_json::to_string(&dupes).unwrap()
+            serde_json::to_string(&dupes).unwrap(),
+            serde_json::to_string(&overtime).unwrap()
         );
         std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/dev/fixture.js"), js).unwrap();
     }

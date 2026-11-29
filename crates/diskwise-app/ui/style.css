@@ -392,6 +392,24 @@ button { font: inherit; color: inherit; }
 .sd-items .i-path { word-break: break-all; -webkit-user-select: text; user-select: text; }
 .sd-items .i-source { color: var(--text-2); white-space: nowrap; }
 
+/* ── Over time ──────────────────────────────────────────────────────────── */
+
+/* Lines on the Suggestions totals: what changed over time, each a way in. */
+.ot-lines { flex-basis: 100%; display: grid; gap: 4px; margin: 2px 0 0; padding: 0; list-style: none; }
+.ot-lines li { display: flex; gap: 8px; align-items: baseline; color: var(--text-2); }
+.ot-lines .link { font-size: inherit; text-align: left; font-weight: 500; }
+.ot-mark { color: var(--accent); }
+.ot-delta { color: var(--text); font-weight: 600; }
+.ot-versions { list-style: none; margin: 0; padding: 0; }
+.ot-versions li { display: grid; grid-template-columns: 64px 92px 76px 1fr; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+.ot-versions .v-role { font-weight: 650; }
+.ot-versions .v-newest { color: var(--accent); }
+.ot-versions .v-older { color: color-mix(in oklab, var(--review) 75%, var(--text)); }
+.ot-versions .v-kept { color: var(--text-2); }
+.ot-versions .v-date, .ot-versions .v-size { color: var(--text-2); white-space: nowrap; }
+.ot-versions .v-size { text-align: right; }
+.ot-versions .dp-controls { grid-column: 4; }
+
 /* ── Duplicates section ─────────────────────────────────────────────────── */
 
 .tab-count { font-weight: 400; opacity: 0.75; margin-left: 2px; }

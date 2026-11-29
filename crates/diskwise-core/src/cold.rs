@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::actions::Protection;
+use crate::dupes::Prefs;
 use crate::model::{Node, NodeKind, Snapshot};
 
 /// Untouched for this long counts as cold.
@@ -75,7 +76,9 @@ impl Report {
 
 /// Find cold folders and files in people's own folders of `snap` (everything
 /// for a scan of a folder outside any home, like a share in /srv).
-pub fn find(snap: &Snapshot, now: i64, opts: Options) -> Report {
+/// Folders and files marked "keep here" in `prefs` are left out, with
+/// everything inside them.
+pub fn find(snap: &Snapshot, now: i64, opts: Options, prefs: &Prefs) -> Report {
     let protection = Protection::for_platform(snap.platform());
     let cutoff = now - i64::from(opts.min_age_days) * 86_400;
     let root = snap.display_root();
@@ -89,6 +92,7 @@ pub fn find(snap: &Snapshot, now: i64, opts: Options) -> Report {
         cutoff,
         min: opts.min_size,
         synced: &snap.synced_roots,
+        prefs,
     };
     w.node(&snap.tree, &root, collect, &mut report.items);
     report.items.sort_by(|a, b| {
@@ -126,11 +130,12 @@ struct Walk<'a> {
     cutoff: i64,
     min: u64,
     synced: &'a [String],
+    prefs: &'a Prefs,
 }
 
 impl Walk<'_> {
     fn node(&self, node: &Node, path: &str, collect: bool, out: &mut Vec<ColdItem>) {
-        if node.allocated < self.min {
+        if node.allocated < self.min || self.prefs.is_kept_here(path) {
             return;
         }
         let candidate = collect
@@ -141,6 +146,8 @@ impl Walk<'_> {
             && matches!(node.kind, NodeKind::Dir | NodeKind::File)
             // A whole home isn't something to archive; what's in it may be.
             && !self.protection.is_home(path)
+            // Holding something that stays here: look inside instead.
+            && !self.prefs.keep_here.iter().any(|k| inside(k, path))
             && self.protection.reason(path).is_none();
         if candidate {
             out.push(ColdItem {
@@ -289,7 +296,12 @@ mod tests {
                 ),
             ],
         );
-        let r = find(&snap(tree, "/srv/share"), now, Options::default());
+        let r = find(
+            &snap(tree.clone(), "/srv/share"),
+            now,
+            Options::default(),
+            &Prefs::default(),
+        );
         let paths: Vec<&str> = r.items.iter().map(|i| i.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -304,6 +316,16 @@ mod tests {
         assert!(r.items[3].synced && r.items[4].synced && !r.items[0].synced);
         assert!(!r.items[0].is_dir && r.items[1].is_dir);
         assert_eq!(r.total(), 1_420_000_000);
+        // "Keep here" leaves a folder and what's in it out.
+        let mut prefs = Prefs::default();
+        prefs.keep_here("/srv/share/Photos");
+        prefs.keep_here("/srv/share/Old/x");
+        let r = find(&snap(tree, "/srv/share"), now, Options::default(), &prefs);
+        let paths: Vec<&str> = r.items.iter().map(|i| i.path.as_str()).collect();
+        assert!(!paths.iter().any(|p| p.contains("Photos")), "{paths:?}");
+        // Old isn't cold as a whole any more (x stays), but y.bin is.
+        assert!(paths.contains(&"/srv/share/Old/y.bin"), "{paths:?}");
+        assert!(!paths.contains(&"/srv/share/Old"), "{paths:?}");
     }
 
     #[test]
@@ -312,7 +334,12 @@ mod tests {
         let mut unreadable = file("a", 300, now - 5 * YEAR);
         unreadable.incomplete = true;
         let tree = dir("/srv/share", vec![dir("Locked", vec![unreadable])]);
-        let r = find(&snap(tree, "/srv/share"), now, Options::default());
+        let r = find(
+            &snap(tree, "/srv/share"),
+            now,
+            Options::default(),
+            &Prefs::default(),
+        );
         assert!(r.items.is_empty());
     }
 }

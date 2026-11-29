@@ -67,8 +67,10 @@ pub(crate) struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    pub(crate) fn reference(&self, path: &str) -> Option<String> {
-        self.refs.and_then(|(r, p)| r.reason(path, p))
+    /// `file`: a file (whose kind decides which catalogs could refer to
+    /// it), not a folder.
+    pub(crate) fn reference(&self, path: &str, file: bool) -> Option<String> {
+        self.refs.and_then(|(r, p)| r.reason(path, file, p))
     }
 }
 
@@ -581,7 +583,7 @@ fn build_group(
             (copy, l.file.dev, l.can_clone)
         })
         .collect();
-    let copies = rank(copies, ctx, keep_first);
+    let copies = rank(copies, ctx, keep_first, true);
     // Other names of a hard-linked file already count as freeing nothing (and
     // deleting every name of one would free it once: underestimated, never over).
     let reclaimable = reclaimable(&copies);
@@ -604,6 +606,7 @@ fn rank(
     mut copies: Vec<(Copy, u64, bool)>,
     ctx: &Ctx,
     keep_first: &dyn Fn(&str) -> bool,
+    files: bool,
 ) -> Vec<Copy> {
     let prefer = ctx.prefs.prefer;
     // The user's "prefer folder A over B" choices, as a score per copy.
@@ -641,7 +644,7 @@ fn rank(
     });
     let mut copies: Vec<Copy> = copies.into_iter().map(|(c, _, _)| c).collect();
     for c in &mut copies {
-        c.reference = ctx.reference(&c.path);
+        c.reference = ctx.reference(&c.path, files);
     }
     assign_actions(&mut copies, ctx);
     copies
@@ -1100,10 +1103,11 @@ mod tests {
 
     fn write(path: &Path, bytes: &[u8]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::File::create(path)
-            .unwrap()
-            .write_all(bytes)
-            .unwrap();
+        let mut f = std::fs::File::create(path).unwrap();
+        f.write_all(bytes).unwrap();
+        // APFS allocates blocks lazily: until then a new file's private size
+        // can read low (which made the clone test flaky).
+        f.sync_all().unwrap();
     }
 
     fn content(seed: u8, len: usize) -> Vec<u8> {

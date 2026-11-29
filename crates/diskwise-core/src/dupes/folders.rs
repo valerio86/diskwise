@@ -269,7 +269,7 @@ pub(super) fn find(
         let (size, files) = (first.size, first.files);
         // A subfolder of a folder that is being kept is the one to keep here too.
         let keep_first = |p: &str| kept.iter().any(|k| inside(p, k));
-        let copies = rank(entries, ctx, &keep_first);
+        let copies = rank(entries, ctx, &keep_first, false);
         let reclaimable = reclaimable(&copies);
         if reclaimable == 0 {
             if copies[1..].iter().any(|c| c.action == Some(Action::Keep)) {

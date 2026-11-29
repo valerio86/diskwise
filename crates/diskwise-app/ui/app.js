@@ -25,6 +25,8 @@ const state = {
   selected: null, // path of the selected tile in Browse
   dupes: null, // the Duplicates section's data (see refreshDupes)
   dupe: null, // id of the duplicate group shown
+  overtime: null, // the Over time section's data (see refreshOverTime)
+  ot: null, // key of the item shown there: "g:path", "v:id" or "c:path"
   highlight: null, // id of the suggestion shown on the map
   mode: "map",
 };
@@ -152,6 +154,7 @@ function showScanning(title) {
   $("view-suggestions").hidden = true;
   $("view-browse").hidden = true;
   $("view-dupes").hidden = true;
+  $("view-overtime").hidden = true;
   $("main-tabs").hidden = true;
   $("scan-title").textContent = title;
   $("scan-counts").textContent = "";
@@ -187,6 +190,9 @@ listening.push(listen("scan-done", async (done) => {
   $("rescan").hidden = false;
   renderDisk();
   renderSuggestions();
+  // Quick, and ready once the scan is: whichever of this and the
+  // "overtime-done" event comes first, the newest data wins.
+  refreshOverTime();
   await navigate(state.summary.root);
   setTab("suggestions");
 }));
@@ -215,9 +221,11 @@ function setTab(tab) {
   $("tab-suggestions").setAttribute("aria-selected", tab === "suggestions");
   $("tab-browse").setAttribute("aria-selected", tab === "browse");
   $("tab-dupes").setAttribute("aria-selected", tab === "dupes");
+  $("tab-overtime").setAttribute("aria-selected", tab === "overtime");
   $("view-suggestions").hidden = tab !== "suggestions";
   $("view-browse").hidden = tab !== "browse";
   $("view-dupes").hidden = tab !== "dupes";
+  $("view-overtime").hidden = tab !== "overtime";
   hideTooltip();
   // The map lays out from its size, which is zero while hidden.
   if (tab === "browse" && state.view) renderBody();
@@ -225,6 +233,7 @@ function setTab(tab) {
 $("tab-suggestions").addEventListener("click", () => setTab("suggestions"));
 $("tab-browse").addEventListener("click", () => setTab("browse"));
 $("tab-dupes").addEventListener("click", () => setTab("dupes"));
+$("tab-overtime").addEventListener("click", () => setTab("overtime"));
 
 // ── Suggestions section ────────────────────────────────────────────────────
 
@@ -249,6 +258,7 @@ function renderSuggestions() {
     s.unreadable
       ? h("p", { class: "unreadable" }, `${s.unreadable.toLocaleString()} folders couldn't be read. Give diskwise Full Disk Access to include them.`)
       : null,
+    overTimeLines(),
   );
 
   // Bars measure space you can free, on one scale across all suggestions so
@@ -1145,6 +1155,255 @@ listening.push(listen("dupes-progress", (p) => {
   renderDupesTotals(p);
 }));
 listening.push(listen("dupes-done", () => refreshDupes()));
+
+// ── Over time section ──────────────────────────────────────────────────────
+
+/** The Suggestions totals' short lines: what changed over time, each a way
+ *  into the Over time section (the same wording as the TUI's). */
+function overTimeLines() {
+  const o = state.overtime;
+  if (!o) return null;
+  const line = (text, key) =>
+    text
+      ? h(
+          "li",
+          {},
+          h("span", { class: "ot-mark", "aria-hidden": "true" }, "◷"),
+          h("button", { type: "button", class: "link", onclick: () => showOverTime(key) }, text),
+        )
+      : null;
+  const g = o.growth?.grew?.[0];
+  const v = o.versions.groups[0];
+  const c = o.cold.items[0];
+  const lines = [
+    line(o.growth_line, g ? `g:${g.path}` : null),
+    line(o.versions_line, v ? `v:${v.versions[0].path}` : null),
+    line(o.cold_line, c ? `c:${c.path}` : null),
+  ].filter(Boolean);
+  return lines.length ? h("ul", { class: "ot-lines", "aria-label": "Over time" }, lines) : null;
+}
+
+async function refreshOverTime() {
+  try {
+    state.overtime = await invoke("overtime");
+  } catch {
+    return;
+  }
+  const keys = otKeys();
+  if (!keys.includes(state.ot)) state.ot = keys[0] ?? null;
+  renderOverTime();
+  if (state.summary) renderSuggestions();
+}
+
+/** Every listed item's key, in order. */
+function otKeys() {
+  const o = state.overtime;
+  if (!o) return [];
+  return [
+    ...(o.growth?.grew ?? []).map((c) => `g:${c.path}`),
+    ...o.versions.groups.map((g) => `v:${g.versions[0].path}`),
+    ...o.cold.items.map((c) => `c:${c.path}`),
+  ];
+}
+
+function showOverTime(key) {
+  setTab("overtime");
+  if (key) showOt(key);
+}
+
+const signed = (n) => (n < 0 ? `−${bytes(-n)}` : `+${bytes(n)}`);
+const shortDate = (unix) => new Date(unix * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+const month = (unix) => new Date(unix * 1000).toLocaleDateString(undefined, { month: "short", year: "numeric" });
+
+function renderOverTime() {
+  const o = state.overtime;
+  if (!o) return;
+  const g = o.growth;
+  fill(
+    $("ot-totals"),
+    o.notice ? h("p", { class: "warning", style: { flexBasis: "100%", margin: 0 } }, o.notice) : null,
+    h(
+      "div",
+      { class: "total" },
+      h("span", { class: "amount" }, g ? signed(g.after - g.before) : "—"),
+      h("span", { class: "label" }, g ? `since ${shortDate(g.since)}` : "no earlier scan yet"),
+    ),
+    h("div", { class: "total" }, h("span", { class: "amount" }, bytes(o.versions.groups.reduce((a, x) => a + x.older, 0))), h("span", { class: "label" }, "in older versions")),
+    h("div", { class: "total" }, h("span", { class: "amount" }, bytes(o.cold.items.reduce((a, x) => a + x.allocated, 0))), h("span", { class: "label" }, `unchanged for ${o.min_age_years}+ years`)),
+    h(
+      "div",
+      { class: "unreadable" },
+      "Information only: nothing here is moved or deleted.",
+      o.remembered
+        ? h("div", {}, h("button", { type: "button", class: "link", onclick: showRemembered }, `${o.remembered} remembered ${o.remembered === 1 ? "choice" : "choices"}…`))
+        : null,
+    ),
+  );
+  const largest = (xs) => Math.max(1, ...xs);
+  const row = (key, title, sub, size, frac) =>
+    h(
+      "button",
+      { type: "button", class: "sg-row", "data-id": key, title: key.slice(2), "aria-current": key === state.ot ? "true" : null, onclick: () => showOt(key) },
+      h("span", { class: "sg-title" }, title, " ", h("span", { class: "dp-sub" }, sub)),
+      h("span", { class: "sg-size" }, size),
+      h("span", { class: "sg-bar", "aria-hidden": "true" }, h("span", { class: "dp-fill", style: { width: `${frac * 100}%` } })),
+    );
+  const section = (title, rows, empty) => h("section", { class: "sg-group" }, h("h2", {}, title), rows.length ? rows : h("p", { class: "empty", style: { padding: "4px 10px", margin: 0 } }, empty));
+  const grew = g?.grew ?? [];
+  const gMax = largest(grew.map((c) => c.after - c.before));
+  const vMax = largest(o.versions.groups.map((x) => x.older));
+  const cMax = largest(o.cold.items.map((x) => x.allocated));
+  fill(
+    $("ot-list"),
+    section(
+      g ? `Grew since ${shortDate(g.since)}` : "Growth",
+      grew.map((c) => row(`g:${c.path}`, baseName(c.path), c.before ? `· was ${bytes(c.before)}` : "· new", signed(c.after - c.before), (c.after - c.before) / gMax)),
+      g ? "Nothing grew by 100 MB or more." : "No earlier scan of this folder yet. The next scan will show what grew since this one.",
+    ),
+    section(
+      "Older versions",
+      o.versions.groups.map((x) => row(`v:${x.versions[0].path}`, x.name, `· ${x.versions.length} versions`, bytes(x.older), x.older / vMax)),
+      "None found.",
+    ),
+    section(
+      `Unchanged for ${o.min_age_years}+ years`,
+      o.cold.items.map((c) => row(`c:${c.path}`, baseName(c.path), `· since ${month(c.newest_mtime)}`, bytes(c.allocated), c.allocated / cMax)),
+      "Nothing big.",
+    ),
+  );
+  renderOtDetail();
+}
+
+function showOt(key) {
+  state.ot = key;
+  for (const row of document.querySelectorAll("#ot-list .sg-row")) {
+    if (row.dataset.id === key) row.setAttribute("aria-current", "true");
+    else row.removeAttribute("aria-current");
+  }
+  renderOtDetail();
+}
+
+/** Show a path on the map: its folder, with it selected. */
+async function showPathOnMap(path) {
+  state.highlight = null;
+  const parent = path.replace(/\/[^/]+$/, "") || "/";
+  await navigate(parent, path);
+  setTab("browse");
+}
+
+async function keepOt(path, kind) {
+  try {
+    await invoke("overtime_keep", { path, kind });
+    toast(kind === "here" ? "It stays on this disk: it won't be listed again (undo from the remembered choices)." : "Kept as it is (undo from the remembered choices).");
+  } catch (e) {
+    toast(String(e));
+  }
+}
+
+function renderOtDetail() {
+  const pane = $("ot-detail");
+  const o = state.overtime;
+  const key = state.ot;
+  if (!o || !key) {
+    fill(pane, h("p", { class: "empty" }, "Nothing selected."));
+    return;
+  }
+  const kind = key.slice(0, 1);
+  const path = key.slice(2);
+  const finder = (p) => h("button", { type: "button", class: "link", onclick: () => invoke("reveal", { path: p }).catch((e) => toast(String(e))) }, "Show in Finder");
+  const onMap = (p) => h("button", { type: "button", class: "link", onclick: () => showPathOnMap(p) }, "Show on map");
+  if (kind === "g") {
+    const c = o.growth?.grew.find((x) => x.path === path);
+    if (!c) return fill(pane, null);
+    fill(
+      pane,
+      h(
+        "header",
+        { class: "sd-head" },
+        h("p", { class: "sd-level" }, c.before ? "Grew" : "New", h("span", { class: "sd-meta" }, `since the scan of ${shortDate(o.growth.since)}`)),
+        h("h1", {}, baseName(c.path)),
+        h("p", { class: "sd-size" }, `${signed(c.after - c.before)} · ${bytes(c.before)} → ${bytes(c.after)}`),
+      ),
+      h("p", { class: "dp-path" }, c.is_dir ? `${c.path}/` : c.path),
+      c.parts?.length
+        ? h(
+            "section",
+            { class: "sd-block" },
+            h("h2", {}, "Mostly in"),
+            h("ul", { class: "sd-items" }, c.parts.map((p) => h("li", {}, h("span", { class: "i-size" }, signed(p.after - p.before)), h("span", { class: "i-path" }, p.path), h("span", {})))),
+          )
+        : null,
+      h("div", { class: "dp-controls", style: { marginTop: "16px" } }, onMap(c.path), finder(c.path)),
+    );
+    return;
+  }
+  if (kind === "v") {
+    const g = o.versions.groups.find((x) => x.versions[0].path === path);
+    if (!g) return fill(pane, null);
+    fill(
+      pane,
+      h(
+        "header",
+        { class: "sd-head" },
+        h("p", { class: "sd-level" }, "Older versions", h("span", { class: "sd-meta" }, `${g.versions.length} versions · newest = ${g.by === "number" ? "highest version" : "changed last"}`)),
+        h("h1", {}, g.name),
+        h("p", { class: "sd-size" }, `${bytes(g.older)} in older versions`),
+      ),
+      h("p", { class: "sd-why" }, "Files named as versions of one another. The newest is probably the one you want, but that's a guess: an old version may be the only copy of something. Look before you remove any."),
+      h(
+        "ul",
+        { class: "ot-versions" },
+        g.versions.map((v, i) => {
+          const role = i < g.newest ? "newest" : v.kept ? "kept" : "older";
+          return h(
+            "li",
+            {},
+            h("span", { class: `v-role v-${role}` }, role[0].toUpperCase() + role.slice(1)),
+            h("span", { class: "v-date" }, new Date(v.mtime * 1000).toLocaleDateString()),
+            h("span", { class: "v-size" }, bytes(v.allocated)),
+            h("span", { class: "dp-path" }, v.path),
+            v.synced || v.reference
+              ? h("p", { class: "dp-note", style: { gridColumn: "4" } }, [v.synced ? "In a synced folder." : null, v.reference].filter(Boolean).join(" "))
+              : null,
+            h(
+              "div",
+              { class: "dp-controls" },
+              onMap(v.path),
+              finder(v.path),
+              role === "older" ? h("button", { type: "button", class: "link", onclick: () => keepOt(v.path, "version") }, "Keep as is") : null,
+            ),
+          );
+        }),
+      ),
+    );
+    return;
+  }
+  const c = o.cold.items.find((x) => x.path === path);
+  if (!c) return fill(pane, null);
+  fill(
+    pane,
+    h(
+      "header",
+      { class: "sd-head" },
+      h("p", { class: "sd-level" }, `Unchanged for ${o.min_age_years}+ years`, h("span", { class: "sd-meta" }, c.is_dir ? `${c.files.toLocaleString()} files` : "File")),
+      h("h1", {}, baseName(c.path)),
+      h("p", { class: "sd-size" }, bytes(c.allocated)),
+    ),
+    h("p", { class: "dp-path" }, c.is_dir ? `${c.path}/` : c.path),
+    h("p", { class: "sd-why" }, `Nothing in it has changed since ${shortDate(c.newest_mtime)}. If you don't need it on this disk, it could live on another drive. "Unchanged" means not modified: opening files doesn't count.`),
+    h("p", { class: "dp-explain" }, "If an app such as Lightroom or Photos manages these files, move them from inside the app so it keeps track of them."),
+    c.synced ? h("p", { class: "dp-note" }, "It's in (or holds) a synced folder: moving it elsewhere removes it from the sync on every device.") : null,
+    h(
+      "div",
+      { class: "dp-controls", style: { marginTop: "16px" } },
+      h("button", { type: "button", class: "btn", onclick: () => keepOt(c.path, "here") }, "It belongs here"),
+      onMap(c.path),
+      finder(c.path),
+    ),
+  );
+}
+
+listening.push(listen("overtime-done", () => refreshOverTime()));
 
 // ── Dialogs ────────────────────────────────────────────────────────────────
 

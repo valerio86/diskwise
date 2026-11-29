@@ -3,7 +3,10 @@
 //! working). Two cheap signs, not a full search:
 //! - a link in the scan points at the copy (or a folder around it, or into it);
 //! - a catalog or project file that refers to media by path (a Lightroom
-//!   catalog, a Premiere project, a LaTeX document…) sits in a folder above it.
+//!   catalog, a Premiere project, a LaTeX document…) sits in a folder above
+//!   it, and the copy is a kind of file that catalog can refer to (a Lightroom
+//!   catalog refers to photos and videos, never to a .zip or a .pdf: before
+//!   this, its own backups next to it were flagged).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -14,31 +17,111 @@ use crate::actions::Protection;
 use crate::model::Snapshot;
 
 /// File extensions of things that refer to other files by path, what to call
-/// them, and how many folders up from a copy they count (1 = the copy's own
-/// folder). Media catalogs and projects cover a tree of footage; LaTeX and
-/// Xcode refer to files right around them.
-const PROJECTS: &[(&str, &str, usize)] = &[
-    ("lrcat", "Lightroom catalog", 4),
-    ("cocatalog", "Capture One catalog", 4),
-    ("cosessiondb", "Capture One session", 4),
-    ("prproj", "Premiere Pro project", 3),
-    ("aep", "After Effects project", 3),
-    ("fcpbundle", "Final Cut Pro library", 3),
-    ("drp", "DaVinci Resolve project", 3),
-    ("kdenlive", "Kdenlive project", 3),
-    ("indd", "InDesign document", 3),
-    ("blend", "Blender file", 2),
-    ("tex", "LaTeX document", 2),
-    ("xcodeproj", "Xcode project", 2),
+/// them, how many folders up from a copy they count (1 = the copy's own
+/// folder), and what kinds of file they can refer to. Media catalogs and
+/// projects cover a tree of footage; LaTeX and Xcode refer to files right
+/// around them. The kinds are generous: leaving one out only drops a guess.
+const PROJECTS: &[(&str, &str, usize, &[&[&str]])] = &[
+    ("lrcat", "Lightroom catalog", 4, &[PHOTO, VIDEO, SIDECAR]),
+    (
+        "cocatalog",
+        "Capture One catalog",
+        4,
+        &[PHOTO, VIDEO, SIDECAR],
+    ),
+    (
+        "cosessiondb",
+        "Capture One session",
+        4,
+        &[PHOTO, VIDEO, SIDECAR],
+    ),
+    (
+        "prproj",
+        "Premiere Pro project",
+        3,
+        &[VIDEO, AUDIO, PHOTO, DESIGN],
+    ),
+    (
+        "aep",
+        "After Effects project",
+        3,
+        &[VIDEO, AUDIO, PHOTO, DESIGN],
+    ),
+    (
+        "fcpbundle",
+        "Final Cut Pro library",
+        3,
+        &[VIDEO, AUDIO, PHOTO],
+    ),
+    ("drp", "DaVinci Resolve project", 3, &[VIDEO, AUDIO, PHOTO]),
+    ("kdenlive", "Kdenlive project", 3, &[VIDEO, AUDIO, PHOTO]),
+    ("indd", "InDesign document", 3, &[PHOTO, DESIGN, DOC, FONT]),
+    (
+        "blend",
+        "Blender file",
+        2,
+        &[PHOTO, VIDEO, AUDIO, MODEL, BLEND],
+    ),
+    ("tex", "LaTeX document", 2, &[PHOTO, DOC, TEX]),
+    // A project's files can be anything.
+    ("xcodeproj", "Xcode project", 2, ANY),
 ];
 
-type Project = (String, &'static str, usize);
+const PHOTO: &[&str] = &[
+    "jpg", "jpeg", "jpe", "png", "gif", "tif", "tiff", "heic", "heif", "webp", "bmp", "psd", "psb",
+    "dng", "raw", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2",
+    "pef", "srw", "x3f", "3fr", "fff", "iiq", "mos", "erf", "mef", "kdc", "dcr", "rwl", "gpr",
+    "avif", "jxl", "exr", "hdr", "svg", "eps", "ai",
+];
+const VIDEO: &[&str] = &[
+    "mov", "mp4", "m4v", "avi", "mts", "m2ts", "mxf", "mkv", "3gp", "mpg", "mpeg", "wmv", "webm",
+    "r3d", "braw", "insv", "lrv",
+];
+const AUDIO: &[&str] = &[
+    "wav", "aif", "aiff", "mp3", "m4a", "aac", "flac", "ogg", "caf", "opus",
+];
+const SIDECAR: &[&str] = &["xmp", "thm", "cos", "comask", "cof"];
+const DESIGN: &[&str] = &["ai", "eps", "svg", "pdf", "psd", "mogrt"];
+const DOC: &[&str] = &["pdf", "eps", "ps", "txt", "csv", "rtf", "doc", "docx", "md"];
+const FONT: &[&str] = &["otf", "ttf", "ttc", "woff", "woff2"];
+const TEX: &[&str] = &["tex", "bib", "sty", "cls", "bst", "dat", "tikz", "pgf"];
+const MODEL: &[&str] = &[
+    "obj", "fbx", "abc", "glb", "gltf", "usd", "usdz", "stl", "ply", "hdr",
+];
+const BLEND: &[&str] = &["blend", "blend1", "vdb", "ies", "osl"];
+/// No list: anything may be referred to.
+const ANY: &[&[&str]] = &[];
+
+type Project = (
+    String,
+    &'static str,
+    usize,
+    &'static [&'static [&'static str]],
+);
+
+/// Whether a catalog that refers to `kinds` could refer to the file at
+/// `path`. A file without an extension might be anything, so it could.
+fn could_refer(kinds: &[&[&str]], path: &str) -> bool {
+    if kinds.is_empty() {
+        return true;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return true;
+    };
+    if stem.is_empty() {
+        return true;
+    }
+    kinds
+        .iter()
+        .any(|k| k.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+}
 
 pub(crate) struct RefIndex {
     /// Resolved link target → where one such link is (display paths).
     targets: BTreeMap<String, String>,
     /// Folder → the project file found directly in it, if any.
-    seen: RefCell<HashMap<String, Option<Project>>>,
+    seen: RefCell<HashMap<String, Vec<Project>>>,
     snap_root: String,
     real_root: String,
 }
@@ -66,7 +149,9 @@ impl RefIndex {
     }
 
     /// Why something may refer to `path` (a copy about to be acted on), if anything.
-    pub(crate) fn reason(&self, path: &str, protection: &Protection) -> Option<String> {
+    /// `file`: whether `path` is a file (then only catalogs that can refer to
+    /// its kind count) or a folder (which may hold anything).
+    pub(crate) fn reason(&self, path: &str, file: bool, protection: &Protection) -> Option<String> {
         // A link to the copy, to a folder it's in, or to something inside it.
         let around = std::iter::once(path)
             .chain(
@@ -92,12 +177,18 @@ impl RefIndex {
             if !in_scan || protection.is_home(d) {
                 break;
             }
+            // Any project there that reaches this far and can refer to this
+            // kind of file (a folder may hold anything).
             if !dumping_ground(d, protection)
-                && let Some((file, what, reach)) = self.project_in(d)
-                && level <= reach
+                && let Some((name, what, ..)) =
+                    self.projects_in(d)
+                        .into_iter()
+                        .find(|(_, _, reach, kinds)| {
+                            level <= *reach && (!file || could_refer(kinds, path))
+                        })
             {
                 return Some(format!(
-                    "A {what} ({file}) in {d} may refer to this copy by its path."
+                    "A {what} ({name}) in {d} may refer to this copy by its path."
                 ));
             }
             if d == self.snap_root {
@@ -109,8 +200,8 @@ impl RefIndex {
         None
     }
 
-    /// The first project file directly in folder `dir` (display path).
-    fn project_in(&self, dir: &str) -> Option<Project> {
+    /// The project files directly in folder `dir` (display path).
+    fn projects_in(&self, dir: &str) -> Vec<Project> {
         if let Some(found) = self.seen.borrow().get(dir) {
             return found.clone();
         }
@@ -119,16 +210,21 @@ impl RefIndex {
             .unwrap_or(dir)
             .trim_start_matches('/');
         let real = Path::new(&self.real_root).join(rel);
-        let found = std::fs::read_dir(real).ok().and_then(|entries| {
-            entries.flatten().find_map(|e| {
+        let mut found: Vec<Project> = std::fs::read_dir(real)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
                 let name = e.file_name().into_string().ok()?;
                 let (_, ext) = name.rsplit_once('.')?;
                 PROJECTS
                     .iter()
-                    .find(|(x, _, _)| x.eq_ignore_ascii_case(ext))
-                    .map(|(_, what, reach)| (name.clone(), *what, *reach))
+                    .find(|(x, ..)| x.eq_ignore_ascii_case(ext))
+                    .map(|(_, what, reach, kinds)| (name.clone(), *what, *reach, *kinds))
             })
-        });
+            .collect();
+        // The same answer whatever order the folder lists in.
+        found.sort_by(|a, b| a.0.cmp(&b.0));
         self.seen
             .borrow_mut()
             .insert(dir.to_string(), found.clone());
@@ -223,26 +319,48 @@ mod tests {
         let p = Protection::for_platform(CURRENT);
         let refs = RefIndex::new(&snap, &p);
         let at = |s: &str| d.join(s).display().to_string();
-        let why = refs.reason(&at("media/a.mp4"), &p).unwrap();
+        let why = refs.reason(&at("media/a.mp4"), true, &p).unwrap();
         assert!(why.contains("site/web/media"), "{why}");
-        let why = refs.reason(&at("Pictures/2024/b.jpg"), &p).unwrap();
+        let why = refs.reason(&at("Pictures/2024/b.jpg"), true, &p).unwrap();
         assert!(why.contains("Lightroom catalog"), "{why}");
         assert!(
-            refs.reason(&at("site/other.txt"), &p).is_none(),
+            refs.reason(&at("site/other.txt"), true, &p).is_none(),
             "the link to / says nothing"
         );
         // LaTeX only counts close by.
         std::fs::create_dir_all(d.join("Docs/a/b/c")).unwrap();
         std::fs::write(d.join("Docs/paper.tex"), b"x").unwrap();
         let refs = RefIndex::new(&snap, &p);
-        assert!(refs.reason(&at("Docs/fig.png"), &p).is_some());
-        assert!(refs.reason(&at("Docs/a/b/c/lib.so"), &p).is_none());
+        assert!(refs.reason(&at("Docs/fig.png"), true, &p).is_some());
+        assert!(refs.reason(&at("Docs/a/b/c/lib.so"), true, &p).is_none());
+        // A catalog only refers to the kinds of file it manages: not to its
+        // own backups, installers or documents next to it.
+        assert!(
+            refs.reason(&at("Pictures/Catalog-2025.zip"), true, &p)
+                .is_none()
+        );
+        assert!(
+            refs.reason(&at("Pictures/2024/notes.pdf"), true, &p)
+                .is_none()
+        );
+        assert!(refs.reason(&at("Pictures/2024/b.CR3"), true, &p).is_some());
+        assert!(refs.reason(&at("Pictures/2024/README"), true, &p).is_some());
+        // Every project in a folder counts, not just the first.
+        std::fs::write(d.join("Pictures/edit.prproj"), b"x").unwrap();
+        let refs = RefIndex::new(&snap, &p);
+        let why = refs
+            .reason(&at("Pictures/2024/music.wav"), true, &p)
+            .unwrap();
+        assert!(why.contains("Premiere"), "{why}");
+        assert!(could_refer(&[PHOTO, BLEND], "/x/lib.blend"));
+        // A folder may hold anything.
+        assert!(refs.reason(&at("Pictures/2024"), false, &p).is_some());
 
         // A catalog right in the scanned folder counts too.
         let pics =
             crate::snapshot(&d.join("Pictures"), crate::ScanOptions::default(), false).unwrap();
         let refs = RefIndex::new(&pics, &p);
-        assert!(refs.reason(&at("Pictures/2024/b.jpg"), &p).is_some());
+        assert!(refs.reason(&at("Pictures/2024/b.jpg"), true, &p).is_some());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

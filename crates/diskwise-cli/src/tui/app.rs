@@ -8,13 +8,16 @@ use diskwise_core::rules::{Action, Safety};
 use diskwise_core::{Finding, Node, NodeKind, Platform, Snapshot};
 
 mod dupes;
+mod overtime;
 pub use dupes::{DupeGroup, DupeState, PlanItem};
+pub use overtime::{OtRow, Section};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Browse,
     Suggestions,
     Duplicates,
+    OverTime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +133,12 @@ pub struct App {
     dupe_cache: Option<std::path::PathBuf>,
     /// Keepers and actions chosen this session, re-applied after each check.
     choices: diskwise_core::dupes::Choices,
+    // ── Over time tab ──
+    pub ot: Option<diskwise_core::overtime::OverTime>,
+    pub ot_rows: Vec<OtRow>,
+    pub ot_sel: usize,
+    /// Which version of the selected group is selected (0 = the newest).
+    pub version_sel: usize,
 }
 
 impl App {
@@ -169,6 +178,10 @@ impl App {
             prefs_unreadable: false,
             dupe_cache: dupes::cache_location(),
             choices: Default::default(),
+            ot: None,
+            ot_rows: Vec::new(),
+            ot_sel: 0,
+            version_sel: 0,
         };
         if let Some(path) = dupes::prefs_location() {
             match diskwise_core::dupes::Prefs::load(&path) {
@@ -298,6 +311,7 @@ impl App {
             Tab::Browse => self.selected = step(self.selected, delta, self.entries().len()),
             Tab::Suggestions => self.suggestion = step(self.suggestion, delta, self.findings.len()),
             Tab::Duplicates => self.move_dupe(delta),
+            Tab::OverTime => self.move_ot(delta),
         }
     }
 
@@ -306,6 +320,7 @@ impl App {
             Tab::Browse => self.selected = 0,
             Tab::Suggestions => self.suggestion = 0,
             Tab::Duplicates => self.move_dupe(isize::MIN / 2),
+            Tab::OverTime => self.move_ot(isize::MIN / 2),
         }
     }
 
@@ -314,6 +329,7 @@ impl App {
             Tab::Browse => self.selected = self.entries().len().saturating_sub(1),
             Tab::Suggestions => self.suggestion = self.findings.len().saturating_sub(1),
             Tab::Duplicates => self.move_dupe(isize::MAX / 2),
+            Tab::OverTime => self.move_ot(isize::MAX / 2),
         }
     }
 
@@ -360,6 +376,7 @@ impl App {
                 self.reveal(&path);
             }
             Tab::Duplicates => self.reveal_copy(),
+            Tab::OverTime => self.reveal_ot(),
         }
     }
 
@@ -407,15 +424,17 @@ impl App {
         self.tab = match self.tab {
             Tab::Suggestions => Tab::Browse,
             Tab::Browse => Tab::Duplicates,
-            Tab::Duplicates => Tab::Suggestions,
+            Tab::Duplicates => Tab::OverTime,
+            Tab::OverTime => Tab::Suggestions,
         };
     }
 
     pub fn toggle_tab_back(&mut self) {
         self.tab = match self.tab {
-            Tab::Suggestions => Tab::Duplicates,
+            Tab::Suggestions => Tab::OverTime,
             Tab::Browse => Tab::Suggestions,
             Tab::Duplicates => Tab::Browse,
+            Tab::OverTime => Tab::Duplicates,
         };
     }
 
@@ -446,6 +465,12 @@ impl App {
         }
         match self.tab {
             Tab::Duplicates => self.request_dupe_actions(),
+            Tab::OverTime => {
+                self.status = Some(
+                    "Over time only shows things: ⏎ shows one in Browse, where d moves it to the Trash."
+                        .into(),
+                )
+            }
             Tab::Browse => {
                 let Some(node) = self.selected_node() else {
                     return;

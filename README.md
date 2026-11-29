@@ -12,7 +12,7 @@ safe ways to reclaim it.
 | 2 | Rules engine + `suggest`: caches, regenerable data, app-managed data, your data, system space | ✅ |
 | 3a | Terminal UI (`diskwise tui`): browse, suggestions, move to Trash with verification | ✅ |
 | 3b | Desktop app (Tauri): treemap, suggestions, move to Trash | ✅ first version |
-| 4 | Duplicates (`diskwise dupes`, TUI tab, desktop section), older versions, cold data, growth over time | ⏳ duplicates done; versions, cold data and growth in the CLI |
+| 4 | Duplicates (`diskwise dupes`, TUI tab, desktop section), older versions, cold data, growth over time (`versions`, `cold`, `growth`, Over time tab/section) | ✅ |
 | 5 | Optional local LLM to explain unrecognised folders | ⏳ |
 
 ## Usage
@@ -57,6 +57,11 @@ works locally or over SSH:
   they point to is counted where it lives. ⏎ follows a link when its target was
   scanned. Moving a link to the Trash moves only the link (the dialog says so),
   and rules never match links.
+- **Over time** (`4`): what grew since an earlier scan, older versions of
+  files, and big things unchanged for 2+ years (see below). ⏎ shows an item in
+  the browser; ←→ picks a version; `p` keeps an older version as it is, or
+  says a cold folder belongs here; `m` lists what's remembered. The Suggestions
+  tab sums it up in a few lines above the list.
 - `s` sorts by size, name or oldest first; `r` rescans; `?` lists all keys.
 - **Colours** follow what the terminal supports: exact colours where
   `COLORTERM=truecolor`, the 256-colour palette for `*-256color` terminals (and
@@ -124,6 +129,8 @@ Two sections, as in the TUI (⌘1 / ⌘2):
 - **Browse**: the map (or List view) with a narrow panel explaining the
   selection. "Show on map" jumps here with that suggestion's items highlighted;
   "Back to suggestion" in the chip jumps back.
+- **Duplicates** and **Over time**: as in the TUI. The Suggestions totals sum
+  up what changed over time in a few lines, each a link into Over time.
 Moving to the Trash works as in the TUI (confirmation, refusals, verification),
 using the same core code. There's a List view with the same data as a table.
 
@@ -203,7 +210,9 @@ deletes nothing.
   (`~/.config/diskwise/` on Linux), and can be listed and undone in both UIs.
 - A copy that something may refer to by its path (a link to it, a Lightroom
   catalog or LaTeX document close above it, …) is never preselected for the
-  Trash: Store once keeps the path working.
+  Trash: Store once keeps the path working. A catalog only counts for the
+  kinds of file it can refer to (Lightroom: photos, videos and sidecars; LaTeX:
+  images, .tex, .bib…): its own backup zips or a PDF next to it aren't flagged.
 - Folders that are **mostly the same**, or where one is a **partial copy** of
   the other, are listed between folders and files, with what's only on each
   side. The first stays as it is; the second can **store once** the files it
@@ -233,16 +242,20 @@ the same `id` as a built-in one replaces it.
 
 ## Older versions, cold data, growth
 
-Information only: nothing here is moved or deleted.
+Information only: nothing here is moved or deleted. Shown by the commands
+below, the TUI's Over time tab and the desktop app's Over time section (with a
+summary on Suggestions in both).
 
 - **`diskwise versions [FOLDER]`**: files of 1 MB or more whose names match
   once version markers are taken out: a version number (`v2`, `4.3.0.37`), a
   word (`final`, `draft`, `old`, `backup`, `copy`…), or a date at the *end*
-  (`Catalog_2025-11-07`). Numbers that say *which* file it is stay part of the
-  name, so camera and screenshot names, scanned pages (`News 1942 00363`),
+  (`Catalog_2025-11-07.zip`). Numbers that say *which* file it is stay part of
+  the name, so camera and screenshot names, scanned pages (`News 1942 00363`),
   `Photos-001 (12)` export parts, and dates at the start (`20241031-statements`)
-  never group. Words and dates only group files in one folder; version
-  numbers group across folders (installers move around). The newest (highest
+  never group. Words and dates only group files in one folder; clear version
+  numbers (`v2`, `4.3.0`) group across folders (installers move around). Names
+  with only a date or a bare `3.1` are a series (statements, lectures), not
+  versions, unless they're backups or archives (.zip, .dmg, .bak, …). The newest (highest
   version, else last changed) is listed first; the older ones are for you to
   review, since an old version may be the only copy of something. Saved
   "keep" choices and intentional folders from duplicates apply here too.
@@ -250,7 +263,9 @@ Information only: nothing here is moved or deleted.
   your own folders that nothing has *changed* in for 2+ years (`--years`,
   `--min-size`), grouped by top-level folder: candidates to archive on
   another drive. Access times aren't reliable, so "unchanged" means not
-  modified (opened, maybe).
+  modified (opened, maybe). Say a folder **belongs here** (`p` in the TUI,
+  "It belongs here" in the app) and it, and everything in it, is never listed
+  again; undo it from the remembered choices.
 - **`diskwise growth [FOLDER]`**: what grew (and what was freed) since an
   earlier scan, as the deepest folders that explain it. Every scan the CLI,
   TUI and desktop app make is saved for this, as a small entry (the size tree

@@ -1,6 +1,7 @@
 //! The user's choices about duplicates, remembered between runs: which copy
 //! to keep when nothing else decides, "always prefer folder A over folder B",
-//! and copies or whole folders to keep as they are.
+//! and copies or whole folders to keep as they are. Also folders to leave
+//! out of cold data ("keep here": they belong on this disk).
 
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,10 @@ pub struct Prefs {
     /// Particular copies (files or folders) to keep as they are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<String>,
+    /// Folders (or files) that belong here: never suggested as cold data to
+    /// archive, nor anything inside them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_here: Vec<String>,
 }
 
 impl Prefs {
@@ -73,6 +78,20 @@ impl Prefs {
                 .intentional
                 .iter()
                 .any(|f| f == path || inside(path, f))
+    }
+
+    /// Whether `path` was marked as belonging on this disk (it, or a folder it's in).
+    pub fn is_kept_here(&self, path: &str) -> bool {
+        self.keep_here.iter().any(|k| k == path || inside(path, k))
+    }
+
+    /// Mark `path` as belonging here (a no-op if it, or a folder around it, is).
+    pub fn keep_here(&mut self, path: &str) {
+        if !self.is_kept_here(path) {
+            // Anything inside it is covered now.
+            self.keep_here.retain(|k| !inside(k, path));
+            self.keep_here.push(path.to_string());
+        }
     }
 
     /// How strongly the folder choices favour keeping `path` over the `others`:
@@ -159,6 +178,12 @@ impl Prefs {
                 text: format!("{k} is kept as it is."),
             });
         }
+        for k in &self.keep_here {
+            out.push(Remembered {
+                key: format!("here:{k}"),
+                text: format!("{k} stays on this disk: not listed as cold data."),
+            });
+        }
         out
     }
 
@@ -176,6 +201,8 @@ impl Prefs {
                 .retain(|x| !(x.prefer == p && x.over == o));
         } else if let Some(k) = key.strip_prefix("keep:") {
             self.keep.retain(|x| x != k);
+        } else if let Some(k) = key.strip_prefix("here:") {
+            self.keep_here.retain(|x| x != k);
         }
         self.remembered().len() < before
     }

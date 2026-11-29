@@ -217,7 +217,7 @@ impl Session {
             .ok_or_else(|| "That group of duplicates isn't listed any more.".to_string())
     }
 
-    fn save_prefs(&self) -> Result<(), String> {
+    pub(super) fn save_prefs(&self) -> Result<(), String> {
         match &self.prefs_path {
             Some(p) => self
                 .prefs

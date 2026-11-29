@@ -21,6 +21,7 @@
         <button role="tab" id="tab-suggestions" aria-selected="true" type="button">Suggestions</button>
         <button role="tab" id="tab-browse" aria-selected="false" type="button">Browse</button>
         <button role="tab" id="tab-dupes" aria-selected="false" type="button">Duplicates <span class="tab-count" id="dupes-count"></span></button>
+        <button role="tab" id="tab-overtime" aria-selected="false" type="button">Over time</button>
       </div>
       <div class="disk" id="disk" hidden>
         <div class="meter" role="img" id="disk-meter"><div class="meter-fill" id="disk-fill"></div></div>
@@ -45,6 +46,16 @@
       <div class="sg-body">
         <nav class="sg-list" id="dp-list" aria-label="Duplicates"></nav>
         <article class="sg-detail" id="dp-detail" aria-live="polite"></article>
+      </div>
+    </main>
+
+    <!-- Over time: what grew since an earlier scan, older versions of files, and
+         big things unchanged for years. Information only. -->
+    <main class="suggestions" id="view-overtime" hidden>
+      <div class="totals" id="ot-totals"></div>
+      <div class="sg-body">
+        <nav class="sg-list" id="ot-list" aria-label="Over time"></nav>
+        <article class="sg-detail" id="ot-detail" aria-live="polite"></article>
       </div>
     </main>
 
