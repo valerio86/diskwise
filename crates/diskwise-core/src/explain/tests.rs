@@ -392,3 +392,16 @@ fn cache_keeps_answers_per_folder_and_size() {
     assert!(Cache::load(&path, now + 365 * 86_400).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn backend_names_and_model_choice() {
+    let b: Backend = serde_json::from_str("\"Ollama\"").unwrap();
+    assert_eq!(b, Backend::Ollama);
+    assert_eq!(serde_json::to_string(&Backend::Auto).unwrap(), "\"auto\"");
+    assert!(serde_json::from_str::<Backend>("\"gpt\"").is_err());
+    // Apple's model can't be given a model name.
+    assert!(matches!(
+        connect(Backend::Apple, Some("llama3.2:3b")),
+        Err(Error::Unavailable(m)) if m.contains("no choice of model")
+    ));
+}

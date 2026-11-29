@@ -78,10 +78,32 @@ on *published* releases (needs the `HOMEBREW_TAP_TOKEN` secret). Tested
 Local bundling: `cargo install tauri-cli` was done on the user's Mac; then
 `cargo tauri build --bundles app` in `crates/diskwise-app`.
 
+**Ollama back end done (2026-11-29):** `explain/ollama.rs` (ureq without
+TLS; `/api/tags` to check and pick, `/api/chat` with `format` =
+`explain::answer_schema()`, temperature 0, 300 s timeout), loopback-only
+`OLLAMA_HOST` handling, model = `--model` / `Settings::llm.model` / best of
+`ollama::PREFERRED` downloaded / else "run `ollama pull llama3.2:3b`".
+`explain::connect(Backend::{Auto,Apple,Ollama}, model)` is the one entry
+point (CLI now; the apps next); `Settings::llm.backend` defaults to auto.
+Eleventh review fixed: no proxy (`HTTP_PROXY` would have carried prompts
+off the machine), a model named with `auto` means Ollama (with `apple` it's an
+error), only connect failures mean "not running", error replies to
+/api/tags aren't "no models", backend names case-insensitive in settings,
+installed model name used as the cache id, https OLLAMA_HOST refused.
+
+**First real eval (2026-11-29, Ollama 0.40 + `llama3.2:3b` on the user's
+M4; Ollama installed with brew, server run by hand, not as a service):**
+15/15 answered, category agrees 11/15 (73%), overconfident 0. Misses:
+`~/.cargo/registry` → developer (rule: cache), `/opt/homebrew` → app_managed,
+`/private/var/vm` → cache, WhatsApp's group container → cache although it
+said "messages". It says "high confidence" almost always, so confidence
+carries little signal for this model. On the 2 real candidates it called
+Chrome's profile a cache and suggested deleting it (capped at review, but
+the text is bad advice): the UI must show answers as guesses, and a bigger
+model (`qwen2.5:7b`, 4.7 GB) is worth an eval before choosing the default
+suggestion. ~3 s per folder.
+
 **Agreed ideas for phase 5 (2026-11-29, user):**
-- **Ollama as the fallback on Macs too** (Intel, macOS < 26, Apple
-  Intelligence off), not just for Linux: back end "auto" = Apple if available,
-  else Ollama if running, else explain how to get one.
 - **"Export for AI analysis"** as an explicit feature: a Markdown file with
   instructions for the model plus the same payloads (same location rules,
   `~`-shortened), for people to give to their own model or agent. Since this

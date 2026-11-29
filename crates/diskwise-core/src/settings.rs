@@ -69,6 +69,9 @@ pub struct Growth {
 #[serde(default)]
 pub struct Llm {
     pub enabled: bool,
+    /// Apple's on-device model, Ollama, or whichever is available (default).
+    pub backend: crate::explain::Backend,
+    /// The Ollama model (default: the best one downloaded).
     pub model: Option<String>,
 }
 

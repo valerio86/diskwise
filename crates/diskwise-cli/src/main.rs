@@ -107,6 +107,14 @@ enum Command {
         /// the rules'. Nothing is cached.
         #[arg(long, conflicts_with_all = ["fresh", "snippets"])]
         eval: bool,
+        /// Which local model: `auto` (Apple's on-device model if this Mac has
+        /// it, else Ollama), `apple` or `ollama` (default: as in the settings, auto).
+        #[arg(long)]
+        backend: Option<diskwise_core::explain::Backend>,
+        /// The Ollama model to use (default: as in the settings, else the
+        /// best one downloaded).
+        #[arg(long)]
+        model: Option<String>,
         /// Print the results as JSON.
         #[arg(long)]
         json: bool,
@@ -357,8 +365,15 @@ fn main() -> Result<()> {
             fresh,
             snippets,
             eval,
+            backend,
+            model,
             json,
         } => {
+            let llm = load_settings().llm;
+            let choice = ModelChoice {
+                backend: backend.unwrap_or(llm.backend),
+                model: model.or(llm.model),
+            };
             let snap = match from {
                 Some(file) => load_snapshot(&file)?,
                 None => {
@@ -383,6 +398,7 @@ fn main() -> Result<()> {
                     &opts,
                     min_size.is_some(),
                     dry_run,
+                    &choice,
                     json,
                 )?;
             } else {
@@ -390,10 +406,13 @@ fn main() -> Result<()> {
                     &snap,
                     rules.as_deref(),
                     &opts,
-                    dry_run,
-                    fresh,
-                    snippets,
-                    json,
+                    &ExplainFlags {
+                        dry_run,
+                        fresh,
+                        snippets,
+                        json,
+                    },
+                    &choice,
                 )?;
             }
         }
@@ -963,6 +982,37 @@ fn load_snapshot(file: &Path) -> Result<Snapshot> {
     }
 }
 
+/// `diskwise explain`'s switches.
+#[derive(Clone, Copy)]
+struct ExplainFlags {
+    dry_run: bool,
+    fresh: bool,
+    snippets: bool,
+    json: bool,
+}
+
+/// Which local model `explain` uses.
+struct ModelChoice {
+    backend: diskwise_core::explain::Backend,
+    model: Option<String>,
+}
+
+impl ModelChoice {
+    fn connect(
+        &self,
+    ) -> Result<Box<dyn diskwise_core::explain::Explainer>, diskwise_core::explain::Error> {
+        diskwise_core::explain::connect(self.backend, self.model.as_deref())
+    }
+}
+
+/// An explain error's message without its kind ("unavailable: …").
+fn plain(e: &diskwise_core::explain::Error) -> String {
+    use diskwise_core::explain::Error;
+    match e {
+        Error::Unavailable(m) | Error::Failed(m) | Error::Invalid(m) => m.clone(),
+    }
+}
+
 /// `diskwise explain --eval`: grade the model on folders the rules know.
 fn run_eval(
     snap: &Snapshot,
@@ -970,9 +1020,10 @@ fn run_eval(
     opts: &diskwise_core::explain::Options,
     min_given: bool,
     dry_run: bool,
+    choice: &ModelChoice,
     json: bool,
 ) -> Result<()> {
-    use diskwise_core::explain::{Error, Explainer, apple::Apple, eval};
+    use diskwise_core::explain::eval;
 
     let ruleset = load_rules(snap.platform(), rules)?;
     let findings = diskwise_core::analyze(snap, &ruleset, now());
@@ -999,13 +1050,11 @@ fn run_eval(
         }
         return Ok(());
     }
-    let model = match Apple::new().and_then(|m| m.check().map(|()| m)) {
-        Ok(m) => m,
-        Err(Error::Unavailable(why)) => anyhow::bail!("can't check the model: {why}"),
-        Err(e) => anyhow::bail!("can't check the model: {e}"),
-    };
+    let model = choice
+        .connect()
+        .map_err(|e| anyhow::anyhow!("can't check the model: {}", plain(&e)))?;
     let n = samples.len();
-    let (graded, sum) = eval::run(&model, samples, |i, s| {
+    let (graded, sum) = eval::run(model.as_ref(), samples, |i, s| {
         eprintln!("Asking about {}/{n}: {} …", i + 1, s.request.shown);
     })
     .map_err(|e| anyhow::anyhow!("can't check the model: {e}"))?;
@@ -1067,12 +1116,16 @@ fn run_explain(
     snap: &Snapshot,
     rules: Option<&Path>,
     opts: &diskwise_core::explain::Options,
-    dry_run: bool,
-    fresh: bool,
-    snippets: bool,
-    json: bool,
+    flags: &ExplainFlags,
+    choice: &ModelChoice,
 ) -> Result<()> {
-    use diskwise_core::explain::{self, Error, Explainer, apple::Apple, cache::Cache};
+    let ExplainFlags {
+        dry_run,
+        fresh,
+        snippets,
+        json,
+    } = *flags;
+    use diskwise_core::explain::{self, Error, cache::Cache};
 
     let now = now();
     let ruleset = load_rules(snap.platform(), rules)?;
@@ -1110,14 +1163,12 @@ fn run_explain(
         return Ok(());
     }
 
-    let model = Apple::new().and_then(|m| m.check().map(|()| m));
-    let model = match model {
-        Ok(m) => m,
-        Err(Error::Unavailable(why)) => anyhow::bail!(
-            "can't explain: {why}\n(`diskwise explain --dry-run` shows what would be sent.)"
-        ),
-        Err(e) => anyhow::bail!("can't explain: {e}"),
-    };
+    let model = choice.connect().map_err(|e| {
+        anyhow::anyhow!(
+            "can't explain: {}\n(`diskwise explain --dry-run` shows what would be sent.)",
+            plain(&e)
+        )
+    })?;
     let id = model.id();
     let cache_path = Cache::default_path();
     let mut cache = cache_path
@@ -1137,7 +1188,7 @@ fn run_explain(
             Some(e) => Ok((e, true)),
             None => {
                 eprintln!("Asking about {}/{}: {} …", i + 1, reqs.len(), r.shown);
-                explain::explain(&model, r).map(|e| (e, false))
+                explain::explain(model.as_ref(), r).map(|e| (e, false))
             }
         };
         match &answer {

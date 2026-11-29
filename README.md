@@ -346,10 +346,16 @@ without it, protected folders are left out, and the last run says so.
 
 `diskwise explain` asks a **local** model what big folders no rule recognises
 are, and how to reclaim the space. It's opt-in (nothing runs unless you ask)
-and nothing leaves the machine. The first back end is **Apple's on-device
-model** (Foundation Models: macOS 26 on Apple silicon, with Apple
-Intelligence turned on in System Settings); an Ollama back end for Linux is
-planned.
+and nothing leaves the machine. Two back ends, chosen with `--backend` (or in
+the settings; default `auto`: Apple's if available, else Ollama):
+
+- **Apple's on-device model** (Foundation Models): macOS 26 on Apple silicon,
+  with Apple Intelligence turned on in System Settings. Nothing to install.
+- **[Ollama](https://ollama.com)**, for Linux, Intel Macs, older macOS, or a
+  Mac without Apple Intelligence: install Ollama, then e.g. `ollama pull
+  llama3.2:3b` (about 2 GB). diskwise uses the best model you've downloaded
+  (or `--model`), and only ever talks to Ollama on this machine: an
+  `OLLAMA_HOST` that isn't a local address is refused.
 
 What a model may see is limited by *where* a folder is:
 

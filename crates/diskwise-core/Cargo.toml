@@ -15,6 +15,7 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 trash.workspace = true
+ureq.workspace = true
 xattr.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -15,6 +15,7 @@
 pub mod apple;
 pub mod cache;
 pub mod eval;
+pub mod ollama;
 
 use std::collections::{HashMap, HashSet};
 
@@ -224,6 +225,107 @@ pub trait Explainer {
     fn check(&self) -> Result<(), Error>;
     /// The raw answer to `prompt` given `instructions`.
     fn complete(&self, instructions: &str, prompt: &str) -> Result<String, Error>;
+}
+
+/// The answer's shape as a JSON Schema, for back ends that can hold a model
+/// to one (Ollama's `format`). Apple's helper builds the same shape itself.
+pub fn answer_schema() -> serde_json::Value {
+    let text = serde_json::json!({ "type": "string" });
+    let choice = |v: &[&str]| serde_json::json!({ "type": "string", "enum": v });
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "what": text,
+            "owner": text,
+            "category": choice(&[
+                "cache", "logs", "regenerable", "app_managed", "developer", "user_data", "system", "unknown",
+            ]),
+            "regenerable": choice(&["yes", "no", "unknown"]),
+            "how_to_clear": text,
+            "confidence": choice(&["low", "medium", "high"]),
+        },
+        "required": ["what", "owner", "category", "regenerable", "how_to_clear", "confidence"],
+        "additionalProperties": false,
+    })
+}
+
+/// Which local model to use. Written as `"auto"`, `"apple"` or `"ollama"`;
+/// read in any case, like `--backend`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub enum Backend {
+    /// Apple's on-device model if this Mac has it, else Ollama.
+    #[default]
+    Auto,
+    Apple,
+    Ollama,
+}
+
+impl From<Backend> for String {
+    fn from(b: Backend) -> String {
+        match b {
+            Backend::Auto => "auto",
+            Backend::Apple => "apple",
+            Backend::Ollama => "ollama",
+        }
+        .into()
+    }
+}
+
+impl TryFrom<String> for Backend {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        s.parse()
+    }
+}
+
+impl std::str::FromStr for Backend {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "auto" => Ok(Backend::Auto),
+            "apple" => Ok(Backend::Apple),
+            "ollama" => Ok(Backend::Ollama),
+            _ => Err(format!("unknown back end {s:?} (auto, apple or ollama)")),
+        }
+    }
+}
+
+/// A ready back end. `model` names an Ollama model (default: the best one
+/// downloaded). Apple's has no choice of model, so naming one with `Auto`
+/// means Ollama, and with `Apple` is an error. With `Auto`, the reasons for
+/// both being unavailable are given together.
+pub fn connect(backend: Backend, model: Option<&str>) -> Result<Box<dyn Explainer>, Error> {
+    let apple = || -> Result<Box<dyn Explainer>, Error> {
+        let a = apple::Apple::new()?;
+        a.check()?;
+        Ok(Box::new(a))
+    };
+    let ollama =
+        || -> Result<Box<dyn Explainer>, Error> { Ok(Box::new(ollama::Ollama::new(model)?)) };
+    match backend {
+        Backend::Apple if model.is_some() => Err(Error::Unavailable(
+            "Apple's on-device model has no choice of model: leave out the model, \
+             or use the Ollama back end"
+                .into(),
+        )),
+        Backend::Apple => apple(),
+        Backend::Ollama => ollama(),
+        Backend::Auto if model.is_some() => ollama(),
+        Backend::Auto => match apple() {
+            Ok(a) => Ok(a),
+            Err(why_apple) => ollama().map_err(|why_ollama| {
+                let reason = |e: &Error| match e {
+                    Error::Unavailable(m) | Error::Failed(m) | Error::Invalid(m) => m.clone(),
+                };
+                Error::Unavailable(format!(
+                    "no local model is available.\n  - Apple's on-device model: {}\n  - Ollama: {}",
+                    reason(&why_apple),
+                    reason(&why_ollama)
+                ))
+            }),
+        },
+    }
 }
 
 /// Ask `explainer` about `req` and validate the answer.
