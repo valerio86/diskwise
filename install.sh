@@ -93,7 +93,7 @@ case ":$PATH:" in
 esac
 if [ "$app" = yes ]; then
   fetch diskwise-macos-app.zip
-  apps="$HOME/Applications"
+  apps="${DISKWISE_APP_DIR:-$HOME/Applications}"
   mkdir -p "$apps"
   rm -rf "$tmp/app" && mkdir "$tmp/app"
   ditto -x -k "$tmp/diskwise-macos-app.zip" "$tmp/app"
