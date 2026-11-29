@@ -1,5 +1,5 @@
-# Release builds of the command-line tool (diskwise, including the TUI) and
-# the macOS desktop app (universal, ad-hoc signed: there's no Developer ID, so
+# Release builds of the command-line tool (diskwise, including the TUI), the
+# Linux desktop app (AppImage and .deb, x86_64) and the macOS desktop app (universal, ad-hoc signed: there's no Developer ID, so
 # it isn't notarised; install.sh fetches it with curl, which doesn't
 # quarantine it).
 #
@@ -100,9 +100,38 @@ jobs:
           name: diskwise-macos-app
           path: dist/*
 
+  app-linux:
+    name: desktop app (Linux x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      # Tauri's Linux build needs the WebKitGTK webview and friends. Built on
+      # 22.04 so the AppImage runs on older distributions too.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf file
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+      - name: Build the app
+        working-directory: crates/diskwise-app
+        run: cargo tauri build --bundles appimage,deb
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/release/bundle/appimage/*.AppImage dist/diskwise-linux-x86_64.AppImage
+          cp target/release/bundle/deb/*.deb dist/diskwise-linux-amd64.deb
+          cd dist && for f in *; do sha256sum "$f" > "$f.sha256"; done
+          ls -l
+      - uses: actions/upload-artifact@v5
+        with:
+          name: diskwise-linux-app
+          path: dist/*
+
   release:
     name: draft release
-    needs: [build, app-macos]
+    needs: [build, app-macos, app-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
