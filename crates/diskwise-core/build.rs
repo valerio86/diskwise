@@ -37,7 +37,9 @@ fn main() {
             .is_ok_and(|s| s.success());
     if wanted && !built && std::env::var_os("DISKWISE_REQUIRE_APPLE_HELPER").is_some() {
         // Release builds: never ship an Apple silicon binary without it.
-        panic!("DISKWISE_REQUIRE_APPLE_HELPER is set, but the Apple on-device model helper didn't build");
+        panic!(
+            "DISKWISE_REQUIRE_APPLE_HELPER is set, but the Apple on-device model helper didn't build"
+        );
     }
     if wanted && !built {
         println!(
