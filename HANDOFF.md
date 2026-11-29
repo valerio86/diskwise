@@ -47,10 +47,20 @@ at a time; the Linux link explains itself.
    (11/15 categories, 0 overconfident).
 2. **Have the user try the desktop app's first-launch dialog** from the
    released v0.2.1 app (does it notice access without a relaunch?).
-3. **Small:** Linux desktop app for arm64 (only x86_64 is built); a `.tif`
-   next to its own `.tif.gz` as a finding; desktop "Keep as is" in
-   Duplicates doesn't refresh Over time until the next check; TUI and app
-   keep separate copies of the Trash plan/warning wording.
+3. **Small, done 2026-11-29 (not yet run in CI):** Linux desktop app for arm64
+   (`app-linux` is a matrix: ubuntu-22.04 + ubuntu-22.04-arm →
+   `diskwise-linux-{x86_64,aarch64}.AppImage`, `diskwise-linux-{amd64,arm64}.deb`;
+   `install.sh --app` picks by `uname -m`); "Keep as is" on a duplicate copy
+   refreshes Over time at once (TUI and desktop); the Trash plan/result
+   wording lives once in `diskwise_core::wording`. US spelling throughout.
+   **Still open:** a file that's an uncompressed copy of a `.gz` (e.g.
+   `foo.tif` next to, or elsewhere from, `foo.tif.gz`). Real cases on the
+   user's home: 8 name matches, 6 truly identical (gzip's ISIZE trailer
+   matches the size, then decompress + hash confirms), ~0.6 GB; 2 share the
+   name but differ, so a name match alone is never enough. 4 sit next to
+   their `.gz` in project `originals/frames` folders, 2 are in Downloads with
+   the `.gz` in a project. Needs the user's policy (which copy to suggest
+   removing) before building; likely home: the duplicates check.
 4. **Bigger:** server features (per-user breakdowns; generic rules for
    shares like `/srv`); space held by APFS/btrfs/ZFS snapshots isn't
    measured; the btrfs/XFS reflink ("store once") code has never run on a
@@ -282,7 +292,7 @@ ollama` if the user wants it gone too.
 | 2 | Rules engine + `diskwise suggest` (74 rules: common/macOS/Linux) | done |
 | — | Linux support (CI on Ubuntu + macOS) | done |
 | 3a | Terminal UI `diskwise tui` | done |
-| 3b | Desktop app (Tauri 2), `crates/diskwise-app` | done; released for macOS (universal, ad-hoc signed) and Linux x86_64 (AppImage, .deb) |
+| 3b | Desktop app (Tauri 2), `crates/diskwise-app` | done; released for macOS (universal, ad-hoc signed) and Linux x86_64 + arm64 (AppImage, .deb) |
 | 4 | Duplicates, older versions, growth ("correlation" findings) | done: duplicates (4.1, 4.2), 4.3 versions/cold/growth, settings, daily snapshots, growth trend |
 | 5 | Optional local model to explain unrecognized folders | done: Apple + Ollama back ends, CLI, both apps, export/import, eval |
 | — | Releases: install.sh, Homebrew tap, GitHub releases | done: v0.1.0, v0.2.0 |
