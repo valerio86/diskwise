@@ -3,10 +3,17 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/valerio86/diskwise/main/install.sh | sh
 #
+# On a Mac, add the desktop app too (to ~/Applications):
+#
+#   curl -fsSL https://raw.githubusercontent.com/valerio86/diskwise/main/install.sh | sh -s -- --app
+#
 # Downloads the latest release for this machine from GitHub, checks it against
 # its published SHA-256, and puts `diskwise` in ~/.local/bin (or
 # $DISKWISE_INSTALL_DIR). Nothing else is changed: no sudo, no shell profile
 # edits. Set DISKWISE_VERSION=v0.2.0 to install a given release.
+#
+# The app isn't notarised by Apple. Downloaded this way (not by a browser) it
+# isn't quarantined, so macOS opens it without the "can't be opened" block.
 
 set -eu
 
@@ -16,6 +23,14 @@ version="${DISKWISE_VERSION:-latest}"
 
 say() { printf '%s\n' "$*" >&2; }
 fail() { say "diskwise install: $*"; exit 1; }
+
+app=no
+for arg in "$@"; do
+  case "$arg" in
+    --app) app=yes ;;
+    *) fail "unknown option $arg (only --app)" ;;
+  esac
+done
 
 case "$(uname -s)" in
   Darwin) os=apple-darwin ;;
@@ -42,21 +57,27 @@ else
   base="https://github.com/$repo/releases/download/$version"
 fi
 
+[ "$app" = no ] || [ "$os" = apple-darwin ] || fail "--app is only for macOS so far"
+
 command -v curl >/dev/null || fail "needs curl"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-say "Downloading $asset ($version) …"
-curl -fsSL "$base/$asset" -o "$tmp/$asset" || fail "couldn't download $base/$asset"
-curl -fsSL "$base/$asset.sha256" -o "$tmp/$asset.sha256" || fail "couldn't download the checksum"
+# Download $1 from the release and check it against $1.sha256.
+fetch() {
+  say "Downloading $1 ($version) …"
+  curl -fsSL "$base/$1" -o "$tmp/$1" || fail "couldn't download $base/$1"
+  curl -fsSL "$base/$1.sha256" -o "$tmp/$1.sha256" || fail "couldn't download the checksum for $1"
+  want="$(cut -d ' ' -f 1 <"$tmp/$1.sha256")"
+  if command -v sha256sum >/dev/null; then
+    got="$(sha256sum "$tmp/$1" | cut -d ' ' -f 1)"
+  else
+    got="$(shasum -a 256 "$tmp/$1" | cut -d ' ' -f 1)"
+  fi
+  [ -n "$want" ] && [ "$want" = "$got" ] || fail "checksum mismatch for $1: not installing"
+}
 
-want="$(cut -d ' ' -f 1 <"$tmp/$asset.sha256")"
-if command -v sha256sum >/dev/null; then
-  got="$(sha256sum "$tmp/$asset" | cut -d ' ' -f 1)"
-else
-  got="$(shasum -a 256 "$tmp/$asset" | cut -d ' ' -f 1)"
-fi
-[ -n "$want" ] && [ "$want" = "$got" ] || fail "checksum mismatch: not installing"
+fetch "$asset"
 
 tar -xzf "$tmp/$asset" -C "$tmp"
 mkdir -p "$dir"
@@ -70,6 +91,19 @@ case ":$PATH:" in
   *":$dir:"*) ;;
   *) say "Note: $dir isn't on your PATH. Add it, e.g.: echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc" ;;
 esac
-if [ "$os" = apple-darwin ]; then
+if [ "$app" = yes ]; then
+  fetch diskwise-macos-app.zip
+  apps="$HOME/Applications"
+  mkdir -p "$apps"
+  rm -rf "$tmp/app" && mkdir "$tmp/app"
+  ditto -x -k "$tmp/diskwise-macos-app.zip" "$tmp/app"
+  [ -d "$tmp/app/diskwise.app" ] || fail "the app archive has no diskwise.app"
+  rm -rf "$apps/diskwise.app"
+  mv "$tmp/app/diskwise.app" "$apps/diskwise.app"
+  say "Installed the desktop app to $apps/diskwise.app"
+  say "To see everything, give it Full Disk Access (System Settings → Privacy & Security → Full Disk Access)."
+  say "The app isn't notarised: after an update, macOS may ask for that permission again."
+elif [ "$os" = apple-darwin ]; then
   say "To see everything, give your terminal app Full Disk Access (System Settings → Privacy & Security)."
+  say "Want the desktop app too? Run this again with: sh -s -- --app"
 fi

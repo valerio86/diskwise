@@ -30,8 +30,21 @@ Linux builds are static, so they run on any distribution. Archives for each
 platform are also on the [releases page](https://github.com/valerio86/diskwise/releases).
 On macOS, give your terminal app Full Disk Access to see everything.
 
+**The desktop app (macOS)**: add `--app` to put it in `~/Applications` too:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/valerio86/diskwise/main/install.sh | sh -s -- --app
+```
+
+The app is ad-hoc signed, not notarised by Apple (no Developer ID). Fetched
+with `curl` it isn't quarantined, so it opens normally; downloaded from the
+releases page in a browser, macOS blocks it the first time (right-click →
+Open, or `xattr -d com.apple.quarantine diskwise.app`). Give the app its own
+Full Disk Access; macOS may ask again after an update. A Linux desktop
+package isn't built yet.
+
 Releases are built by `.github/workflows/release.yml` when a `v*` tag is
-pushed (as a draft, published by hand). The desktop app isn't packaged yet.
+pushed (as a draft, published by hand).
 
 ## Usage
 

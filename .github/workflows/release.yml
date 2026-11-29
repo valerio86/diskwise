@@ -1,4 +1,7 @@
-# Release builds of the command-line tool (diskwise, including the TUI).
+# Release builds of the command-line tool (diskwise, including the TUI) and
+# the macOS desktop app (universal, ad-hoc signed: there's no Developer ID, so
+# it isn't notarised; install.sh fetches it with curl, which doesn't
+# quarantine it).
 #
 # Pushing a tag like v0.2.0 builds every target and creates a *draft* GitHub
 # release with the archives and their checksums; publish it by hand after a
@@ -68,9 +71,38 @@ jobs:
             dist/*.tar.gz
             dist/*.sha256
 
+  app-macos:
+    name: desktop app (macOS, universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+      - name: Build the app
+        working-directory: crates/diskwise-app
+        env:
+          DISKWISE_REQUIRE_APPLE_HELPER: "1"
+        run: cargo tauri build --bundles app --target universal-apple-darwin
+      - name: Check and package
+        run: |
+          app=target/universal-apple-darwin/release/bundle/macos/diskwise.app
+          codesign --verify --deep --strict "$app"
+          lipo -info "$app/Contents/MacOS/"*
+          mkdir -p dist
+          ditto -c -k --keepParent "$app" dist/diskwise-macos-app.zip
+          cd dist && shasum -a 256 diskwise-macos-app.zip > diskwise-macos-app.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diskwise-macos-app
+          path: dist/*
+
   release:
     name: draft release
-    needs: build
+    needs: [build, app-macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
