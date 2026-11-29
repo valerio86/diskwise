@@ -17,7 +17,14 @@ safe ways to reclaim it.
 
 ## Install
 
-The command-line tool (with its terminal UI), on macOS or Linux:
+With [Homebrew](https://brew.sh) (macOS or Linux), the command-line tool and
+its terminal UI:
+
+```sh
+brew install valerio86/tap/diskwise
+```
+
+Or without Homebrew:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/valerio86/diskwise/main/install.sh | sh

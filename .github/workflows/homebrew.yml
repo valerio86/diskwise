@@ -1,0 +1,48 @@
+# Keep the Homebrew tap (valerio86/homebrew-tap) on the latest release.
+#
+# Runs when a release is published (not while it's a draft: Homebrew needs
+# the archives to be public), or by hand with a tag. Needs the
+# HOMEBREW_TAP_TOKEN secret: a fine-grained token with Contents read/write on
+# valerio86/homebrew-tap only.
+
+name: Homebrew
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to point the formula at (e.g. v0.1.0)
+        required: true
+
+jobs:
+  formula:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: valerio86/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - name: Write the formula
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          mkdir -p tap/Formula
+          dev/homebrew-formula.sh "$TAG" > tap/Formula/diskwise.rb
+          ruby -c tap/Formula/diskwise.rb
+      - name: Push it to the tap
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        working-directory: tap
+        run: |
+          if git diff --quiet; then
+            echo "The formula is already at $TAG."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "diskwise ${TAG#v}"
+          git push
