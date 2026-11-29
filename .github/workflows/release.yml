@@ -64,7 +64,7 @@ jobs:
           [ -f LICENSE ] && cp LICENSE "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           cd dist && (sha256sum "$name.tar.gz" 2>/dev/null || shasum -a 256 "$name.tar.gz") > "$name.tar.gz.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: diskwise-${{ matrix.target }}
           path: |
@@ -95,7 +95,7 @@ jobs:
           mkdir -p dist
           ditto -c -k --keepParent "$app" dist/diskwise-macos-app.zip
           cd dist && shasum -a 256 diskwise-macos-app.zip > diskwise-macos-app.zip.sha256
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: diskwise-macos-app
           path: dist/*
@@ -109,7 +109,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: dist
           merge-multiple: true
