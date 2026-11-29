@@ -1,5 +1,5 @@
 # Release builds of the command-line tool (diskwise, including the TUI), the
-# Linux desktop app (AppImage and .deb, x86_64) and the macOS desktop app (universal, ad-hoc signed: there's no Developer ID, so
+# Linux desktop app (AppImage and .deb, x86_64 and arm64) and the macOS desktop app (universal, ad-hoc signed: there's no Developer ID, so
 # it isn't notarized; install.sh fetches it with curl, which doesn't
 # quarantine it).
 #
@@ -101,8 +101,14 @@ jobs:
           path: dist/*
 
   app-linux:
-    name: desktop app (Linux x86_64)
-    runs-on: ubuntu-22.04
+    name: desktop app (Linux ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, arch: x86_64, deb: amd64 }
+          - { os: ubuntu-22.04-arm, arch: aarch64, deb: arm64 }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -131,13 +137,13 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist
-          cp target/release/bundle/appimage/*.AppImage dist/diskwise-linux-x86_64.AppImage
-          cp target/release/bundle/deb/*.deb dist/diskwise-linux-amd64.deb
+          cp target/release/bundle/appimage/*.AppImage dist/diskwise-linux-${{ matrix.arch }}.AppImage
+          cp target/release/bundle/deb/*.deb dist/diskwise-linux-${{ matrix.deb }}.deb
           cd dist && for f in *; do sha256sum "$f" > "$f.sha256"; done
           ls -l
       - uses: actions/upload-artifact@v5
         with:
-          name: diskwise-linux-app
+          name: diskwise-linux-app-${{ matrix.arch }}
           path: dist/*
 
   release:

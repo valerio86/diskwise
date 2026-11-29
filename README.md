@@ -55,7 +55,7 @@ releases page in a browser, macOS blocks it the first time (right-click →
 Open, or `xattr -d com.apple.quarantine diskwise.app`). Give the app its own
 Full Disk Access; macOS may ask again after an update.
 
-**The desktop app (Linux x86_64)**: the same `--app` puts an AppImage in
+**The desktop app (Linux x86_64 and arm64)**: the same `--app` puts an AppImage in
 `~/.local/bin/diskwise-app` and adds it to the app menu (AppImages need FUSE 2
 on some distributions: `sudo apt install libfuse2`). A `.deb` is on the
 releases page too.

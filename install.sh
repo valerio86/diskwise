@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/valerio86/diskwise/main/install.sh | sh
 #
-# Add the desktop app too (macOS: to ~/Applications; Linux x86_64: an
+# Add the desktop app too (macOS: to ~/Applications; Linux: an
 # AppImage in ~/.local/bin plus an app-menu entry):
 #
 #   curl -fsSL https://raw.githubusercontent.com/valerio86/diskwise/main/install.sh | sh -s -- --app
@@ -58,9 +58,6 @@ else
   base="https://github.com/$repo/releases/download/$version"
 fi
 
-[ "$app" = no ] || [ "$os" = apple-darwin ] || [ "$arch" = x86_64 ] ||
-  fail "--app on Linux is only built for x86_64 so far"
-
 command -v curl >/dev/null || fail "needs curl"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -94,8 +91,8 @@ case ":$PATH:" in
   *) say "Note: $dir isn't on your PATH. Add it, e.g.: echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc" ;;
 esac
 if [ "$app" = yes ] && [ "$os" != apple-darwin ]; then
-  fetch diskwise-linux-x86_64.AppImage
-  cp "$tmp/diskwise-linux-x86_64.AppImage" "$dir/.diskwise-app.new"
+  fetch "diskwise-linux-$arch.AppImage"
+  cp "$tmp/diskwise-linux-$arch.AppImage" "$dir/.diskwise-app.new"
   chmod 755 "$dir/.diskwise-app.new"
   mv -f "$dir/.diskwise-app.new" "$dir/diskwise-app"
   menu="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
