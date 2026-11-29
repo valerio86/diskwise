@@ -6,9 +6,10 @@
 //! live in the settings folder (`history/`), one file per scan, named by scan
 //! time and a hash of the root, so scans of different folders never mix.
 //!
-//! What's kept: the two latest entries of each root (so "since last time"
-//! always works), then the latest of each earlier (local) day, at most
-//! [`KEEP`] per root and [`KEEP_ALL`] in all (the oldest go first). A home
+//! What's kept, per folder and way of scanning ([`Kind`]): the two latest
+//! entries (so "since last time" always works), then the latest of each
+//! earlier local day for the days the settings keep (default [`KEEP`]); at
+//! most [`KEEP_ALL`] in all, or more for long settings (the oldest go first). A home
 //! folder's tree is well under a megabyte.
 //!
 //! Only scans made the same way are compared: same smallest listed size,
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Node, NodeKind, Snapshot};
 
-/// Most entries kept per scanned folder.
+/// Days of history kept per folder by default.
 pub const KEEP: usize = 60;
 /// Most entries kept in all.
 pub const KEEP_ALL: usize = 300;
@@ -60,13 +61,67 @@ pub fn default_dir() -> Option<PathBuf> {
     crate::platform::config_dir().map(|d| d.join("history"))
 }
 
-fn root_tag(root: &str) -> String {
-    blake3::hash(root.as_bytes()).to_hex()[..16].to_string()
+/// Which scans can be compared: same folder, made the same way (smallest
+/// listed size, other mounted filesystems left out or not). Each kind is kept
+/// and pruned on its own, so a one-off scan made another way never pushes
+/// out the daily ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kind {
+    pub root: String,
+    pub min_node_size: u64,
+    pub one_filesystem: bool,
+}
+
+impl Kind {
+    pub fn of(snap: &Snapshot) -> Self {
+        Kind {
+            root: snap.root.clone(),
+            min_node_size: snap.min_node_size,
+            one_filesystem: snap.one_filesystem,
+        }
+    }
+
+    /// Scans of `root` made with the default options (what every UI and the
+    /// daily job make).
+    pub fn default_for(root: &str) -> Self {
+        let opts = crate::ScanOptions::default();
+        Kind {
+            root: root.to_string(),
+            min_node_size: opts.min_node_size,
+            one_filesystem: opts.one_filesystem,
+        }
+    }
+
+    /// In file names. Default-option scans hash the root alone (as before
+    /// kinds existed); others add the options.
+    fn tag(&self) -> String {
+        let d = Kind::default_for(&self.root);
+        let key = if *self == d {
+            self.root.clone()
+        } else {
+            format!(
+                "{}\0{}\0{}",
+                self.root, self.min_node_size, self.one_filesystem
+            )
+        };
+        blake3::hash(key.as_bytes()).to_hex()[..16].to_string()
+    }
+
+    fn matches(&self, e: &Entry) -> bool {
+        e.root == self.root
+            && e.min_node_size == self.min_node_size
+            && e.one_filesystem == self.one_filesystem
+    }
 }
 
 /// Save `snap` to `dir` and prune older entries of the same root. Returns the
 /// new entry's path.
 pub fn save(dir: &Path, snap: &Snapshot) -> std::io::Result<PathBuf> {
+    save_keeping(dir, snap, KEEP)
+}
+
+/// `save`, keeping at most `keep` entries of this root.
+pub fn save_keeping(dir: &Path, snap: &Snapshot, keep: usize) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let entry = Entry {
         version: ENTRY_VERSION,
@@ -77,7 +132,8 @@ pub fn save(dir: &Path, snap: &Snapshot) -> std::io::Result<PathBuf> {
         one_filesystem: snap.one_filesystem,
         tree: snap.tree.clone(),
     };
-    let tag = root_tag(&snap.root);
+    let kind = Kind::of(snap);
+    let tag = kind.tag();
     let path = dir.join(format!("{}-{tag}.json", snap.scanned_at));
     let tmp = dir.join(format!(".{}-{tag}.json.tmp", snap.scanned_at));
     {
@@ -87,7 +143,7 @@ pub fn save(dir: &Path, snap: &Snapshot) -> std::io::Result<PathBuf> {
     }
     std::fs::rename(&tmp, &path)?;
     // Saved: tidying up is best effort (another diskwise may be pruning too).
-    prune(dir, &snap.root);
+    prune(dir, &kind, snap.scanned_at, keep);
     Ok(path)
 }
 
@@ -96,12 +152,15 @@ pub fn save(dir: &Path, snap: &Snapshot) -> std::io::Result<PathBuf> {
 /// a scan over it).
 pub fn remember(snap: &Snapshot) -> Result<PathBuf, String> {
     let dir = default_dir().ok_or("no settings folder (HOME isn't set)")?;
-    save(&dir, snap).map_err(|e| format!("couldn't save the scan to {}: {e}", dir.display()))
+    // One a day per folder: as many as the days the settings keep.
+    let keep = crate::settings::Settings::current().snapshots.keep_days as usize;
+    save_keeping(&dir, snap, keep)
+        .map_err(|e| format!("couldn't save the scan to {}: {e}", dir.display()))
 }
 
-/// Saved scans of `root` in `dir`, newest first.
-pub fn list(dir: &Path, root: &str) -> Vec<Saved> {
-    let suffix = format!("-{}.json", root_tag(root));
+/// Saved scans of one kind in `dir`, newest first.
+pub fn list(dir: &Path, kind: &Kind) -> Vec<Saved> {
+    let suffix = format!("-{}.json", kind.tag());
     let mut out: Vec<Saved> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -128,16 +187,11 @@ pub fn load(path: &Path) -> std::io::Result<Entry> {
 /// same way at least `min_age` seconds before it (0: the one before it),
 /// skipping `snap` itself if it's saved already.
 pub fn previous(dir: &Path, snap: &Snapshot, min_age: i64) -> Option<Entry> {
-    list(dir, &snap.root)
+    let kind = Kind::of(snap);
+    list(dir, &kind)
         .into_iter()
         .filter(|s| s.scanned_at < snap.scanned_at && snap.scanned_at - s.scanned_at >= min_age)
-        .find_map(|s| {
-            load(&s.path).ok().filter(|e| {
-                e.root == snap.root
-                    && e.min_node_size == snap.min_node_size
-                    && e.one_filesystem == snap.one_filesystem
-            })
-        })
+        .find_map(|s| load(&s.path).ok().filter(|e| kind.matches(e)))
 }
 
 /// What to compare a fresh scan with by default: the latest scan made the
@@ -147,16 +201,16 @@ pub fn baseline(dir: &Path, snap: &Snapshot) -> Option<Entry> {
     previous(dir, snap, 86_400).or_else(|| previous(dir, snap, 0))
 }
 
-fn prune(dir: &Path, root: &str) {
-    let saved = list(dir, root);
+/// Keep the two latest scans of this kind (so "since last time" always
+/// works), then the latest of each earlier local day within `keep_days` of
+/// `now`.
+fn prune(dir: &Path, kind: &Kind, now: i64, keep_days: usize) {
+    let keep = keep_days.max(2);
+    let oldest = now - keep as i64 * 86_400;
     let mut days = std::collections::HashSet::new();
-    let mut kept = 0;
-    for (i, s) in saved.iter().enumerate() {
-        let day = crate::local_time(s.scanned_at, "%Y-%m-%d");
-        let new_day = days.insert(day);
-        if kept < KEEP && (i < 2 || new_day) {
-            kept += 1;
-        } else {
+    for (i, s) in list(dir, kind).iter().enumerate() {
+        let new_day = days.insert(crate::local_time(s.scanned_at, "%Y-%m-%d"));
+        if !(i < 2 || (new_day && s.scanned_at >= oldest)) {
             let _ = std::fs::remove_file(&s.path);
         }
     }
@@ -172,9 +226,11 @@ fn prune(dir: &Path, root: &str) {
             Some((at.parse::<i64>().ok()?, e.path()))
         })
         .collect();
-    if all.len() > KEEP_ALL {
+    // Room for a few folders at the per-folder setting.
+    let cap = KEEP_ALL.max(keep * 5);
+    if all.len() > cap {
         all.sort();
-        for (_, p) in &all[..all.len() - KEEP_ALL] {
+        for (_, p) in &all[..all.len() - cap] {
             let _ = std::fs::remove_file(p);
         }
     }
@@ -272,6 +328,114 @@ fn diff(old: Option<&Node>, new: &Node, path: &str, min: i64) -> Vec<Change> {
         }];
     }
     inner
+}
+
+/// Size over time: the folder's total and its biggest growers, one value per
+/// saved scan (oldest first), ending with the scan at hand.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Trend {
+    /// Scan times, oldest first.
+    pub at: Vec<i64>,
+    /// The folder's size at each.
+    pub total: Vec<u64>,
+    /// The folders that grew most over the period (as `compare` explains
+    /// growth), biggest first.
+    pub series: Vec<Series>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Series {
+    pub path: String,
+    /// Size at each scan; 0 where it didn't exist (or was too small to list).
+    pub sizes: Vec<u64>,
+}
+
+impl Series {
+    pub fn delta(&self) -> i64 {
+        let first = self.sizes.first().copied().unwrap_or(0);
+        let last = self.sizes.last().copied().unwrap_or(0);
+        last as i64 - first as i64
+    }
+}
+
+/// How `snap`'s folder changed over the last `days`: every saved scan of it
+/// made the same way, then `snap` itself, and the `top` folders that grew
+/// most (by at least `min_change`). None with fewer than three points.
+pub fn trend(dir: &Path, snap: &Snapshot, days: u32, top: usize, min_change: u64) -> Option<Trend> {
+    let from = snap.scanned_at - i64::from(days) * 86_400;
+    let kind = Kind::of(snap);
+    let mut entries: Vec<Entry> = list(dir, &kind)
+        .into_iter()
+        .filter(|s| s.scanned_at >= from && s.scanned_at < snap.scanned_at)
+        .filter_map(|s| load(&s.path).ok())
+        .filter(|e| kind.matches(e))
+        .collect();
+    entries.sort_by_key(|e| e.scanned_at);
+    // One point a day (the latest), like the history keeps.
+    entries.dedup_by(|b, a| {
+        let same = crate::local_time(a.scanned_at, "%Y-%m-%d")
+            == crate::local_time(b.scanned_at, "%Y-%m-%d");
+        if same {
+            std::mem::swap(a, b);
+        }
+        same
+    });
+    // Today's point is the scan at hand.
+    let today = crate::local_time(snap.scanned_at, "%Y-%m-%d");
+    entries.retain(|e| crate::local_time(e.scanned_at, "%Y-%m-%d") != today);
+    if entries.len() < 2 {
+        return None;
+    }
+    let root = snap.display_root();
+    let growth = compare(&entries[0], snap, min_change);
+    let trees: Vec<&Node> = entries
+        .iter()
+        .map(|e| &e.tree)
+        .chain([&snap.tree])
+        .collect();
+    let series = growth
+        .grew
+        .iter()
+        .take(top)
+        .map(|c| Series {
+            path: c.path.clone(),
+            sizes: trees.iter().map(|t| size_at(t, &root, &c.path)).collect(),
+        })
+        .collect();
+    Some(Trend {
+        at: entries
+            .iter()
+            .map(|e| e.scanned_at)
+            .chain([snap.scanned_at])
+            .collect(),
+        total: trees.iter().map(|t| t.allocated).collect(),
+        series,
+    })
+}
+
+/// Size of the node at display path `path` in a tree rooted at `root` (0 if
+/// it isn't there).
+fn size_at(tree: &Node, root: &str, path: &str) -> u64 {
+    let rel = if root == "/" {
+        path.strip_prefix('/')
+    } else {
+        path.strip_prefix(root).map(|r| r.trim_start_matches('/'))
+    };
+    let Some(rel) = rel else {
+        return 0;
+    };
+    let mut node = tree;
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        match node
+            .children
+            .iter()
+            .find(|c| c.name == part && matches!(c.kind, NodeKind::Dir | NodeKind::File))
+        {
+            Some(c) => node = c,
+            None => return 0,
+        }
+    }
+    node.allocated
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -382,6 +546,39 @@ mod tests {
     }
 
     #[test]
+    fn trend_follows_the_growers() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("trend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let day = 86_400;
+        let tree = |photos: u64, junk: u64| {
+            d(
+                "/srv/share",
+                vec![
+                    d("Photos", vec![f("a", photos)]),
+                    d("Junk", vec![f("j", junk)]),
+                ],
+            )
+        };
+        // Noon each day, so local days never merge.
+        let at = |n: i64| n * day + day / 2;
+        save(&dir, &snap(tree(100, 300), at(10))).unwrap();
+        save(&dir, &snap(tree(400, 300), at(11))).unwrap();
+        let now = snap(tree(900, 300), at(12));
+        let t = trend(&dir, &now, 30, 10, 100 * MB).unwrap();
+        assert_eq!(t.at, [at(10), at(11), at(12)]);
+        assert_eq!(t.series.len(), 1);
+        assert_eq!(t.series[0].path, "/srv/share/Photos/a");
+        assert_eq!(t.series[0].sizes, [100 * MB, 400 * MB, 900 * MB]);
+        assert_eq!(t.series[0].delta(), 800 * MB as i64);
+        assert_eq!(t.total[0], 400 * MB);
+        // Too few points: nothing to draw.
+        assert!(trend(&dir, &now, 1, 10, 100 * MB).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn saves_lists_and_prunes() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-tmp")
@@ -401,20 +598,27 @@ mod tests {
         let mut other = snap(d("/srv/other", vec![]), 10 * day + 4);
         other.root = "/srv/other".into();
         save(&dir, &other).unwrap();
-        let ats: Vec<i64> = list(&dir, "/srv/share")
-            .iter()
-            .map(|s| s.scanned_at)
-            .collect();
+        let share = Kind::of(&snap(d("/srv/share", vec![]), 0));
+        let ats: Vec<i64> = list(&dir, &share).iter().map(|s| s.scanned_at).collect();
         // The two latest, then one per earlier day (day 10's third is dropped).
         assert_eq!(ats, [10 * day + 3, 10 * day + 2, 9 * day + 5, 8 * day + 5]);
-        assert_eq!(list(&dir, "/srv/other").len(), 1);
+        assert_eq!(list(&dir, &Kind::of(&other)).len(), 1);
         let now = snap(d("/srv/share", vec![]), 10 * day + 3);
         assert_eq!(previous(&dir, &now, 0).unwrap().scanned_at, 10 * day + 2);
         assert_eq!(previous(&dir, &now, day).unwrap().scanned_at, 8 * day + 5);
-        // A scan made another way isn't compared.
+        // A scan made another way isn't compared, and keeps its own slots:
+        // it never pushes out the day's usual scan.
         let mut crossed = now.clone();
         crossed.one_filesystem = false;
         assert!(previous(&dir, &crossed, 0).is_none());
+        crossed.scanned_at = 10 * day + 9;
+        save(&dir, &crossed).unwrap();
+        assert_eq!(list(&dir, &share).len(), 4);
+        assert_eq!(list(&dir, &Kind::of(&crossed)).len(), 1);
+        // Days, not entries: only the last `keep_days` days are kept.
+        save_keeping(&dir, &snap(d("/srv/share", vec![]), 10 * day + 10), 2).unwrap();
+        let ats: Vec<i64> = list(&dir, &share).iter().map(|s| s.scanned_at).collect();
+        assert_eq!(ats, [10 * day + 10, 10 * day + 3, 9 * day + 5]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

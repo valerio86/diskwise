@@ -30,6 +30,7 @@ cargo build --release
 ./target/release/diskwise versions                   # older versions of files (Foo-3.1.dmg, Foo-3.4.dmg)
 ./target/release/diskwise cold                       # big things unchanged for 2+ years
 ./target/release/diskwise growth                     # what grew since the last scan
+./target/release/diskwise schedule on                # a snapshot every day, for growth over time
 ./target/release/diskwise rules                      # list rules in effect
 ./target/release/diskwise tui                        # interactive browser
 ./target/release/diskwise tui --from disk.snapshot.json
@@ -62,6 +63,8 @@ works locally or over SSH:
   the browser; ←→ picks a version; `p` keeps an older version as it is, or
   says a cold folder belongs here; `m` lists what's remembered. The Suggestions
   tab sums it up in a few lines above the list.
+- **Settings** (`5` or `,`): daily snapshots, which checks run, Over time
+  thresholds, colours, remembered choices. Saved as you change them.
 - `s` sorts by size, name or oldest first; `r` rescans; `?` lists all keys.
 - **Colours** follow what the terminal supports: exact colours where
   `COLORTERM=truecolor`, the 256-colour palette for `*-256color` terminals (and
@@ -130,7 +133,10 @@ Two sections, as in the TUI (⌘1 / ⌘2):
   selection. "Show on map" jumps here with that suggestion's items highlighted;
   "Back to suggestion" in the chip jumps back.
 - **Duplicates** and **Over time**: as in the TUI. The Suggestions totals sum
-  up what changed over time in a few lines, each a link into Over time.
+  up what changed over time in a few lines, each a link into Over time. With
+  days of history, Over time charts the change since the first scan (with a
+  table view) and the biggest growers as small multiples on one scale.
+- **Settings** (⌘, or the gear): the same settings as the TUI's tab.
 Moving to the Trash works as in the TUI (confirmation, refusals, verification),
 using the same core code. There's a List view with the same data as a table.
 
@@ -275,6 +281,23 @@ summary on Suggestions in both).
   least a day old (else the last one), made the same way (a scan that took
   in other mounted drives is never compared with one that didn't);
   `--days N` picks one at least N days old; `--list` shows what's saved.
+
+## Settings and daily snapshots
+
+Settings live in `settings.json` next to the remembered duplicate choices
+(`~/Library/Application Support/diskwise/`, `~/.config/diskwise/` on Linux),
+shared by the CLI, TUI and app. A file that doesn't parse is never written
+over.
+
+**Daily snapshots** (`diskwise schedule on [--at HH:MM] [FOLDER…]`, or the
+switch in Settings) install a job the system runs once a day: a launchd agent
+on macOS (runs when the Mac wakes if it was asleep), a systemd user timer on
+Linux (`Persistent=true`). It runs `diskwise snapshot --scheduled` (or the app
+with `--snapshot`) at low priority, skips while on battery if you like, and
+keeps each scan for growth. `schedule status` shows the last run; `schedule
+run` runs it now, as the system would. On macOS the job needs **Full Disk
+Access of its own** (the program it runs, as `schedule status` names it):
+without it, protected folders are left out, and the last run says so.
 
 ## Layout
 

@@ -18,7 +18,7 @@ use ratatui::widgets::{
     Wrap,
 };
 
-use super::app::{App, DupeState, Modal, OtRow, Section, Tab};
+use super::app::{App, DupeState, Modal, OtRow, SETTING_ROWS, SRow, Section, Tab};
 use super::theme::th;
 use diskwise_core::dupes::Action as DupeAction;
 use diskwise_core::overtime::signed;
@@ -108,6 +108,10 @@ pub fn draw(f: &mut Frame, app: &App) {
             draw_overtime(f, app, main);
             draw_ot_details(f, app, details);
         }
+        Tab::Settings => {
+            draw_settings(f, app, main);
+            draw_setting_details(f, app, details);
+        }
     }
     draw_footer(f, app, footer);
     if let Some(m) = &app.modal {
@@ -153,7 +157,8 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
             ),
             Span::raw("  "),
             tab("Over time".into(), app.tab == Tab::OverTime),
-            Span::styled("   tab to switch", muted()),
+            Span::raw("  "),
+            tab("Settings".into(), app.tab == Tab::Settings),
         ]),
         left,
     );
@@ -226,6 +231,17 @@ fn draw_location(f: &mut Frame, app: &App, area: Rect) {
                 }
                 DupeState::Unavailable(why) => why.clone(),
                 DupeState::NotStarted => String::new(),
+            },
+        ),
+        Tab::Settings => (
+            "Settings".to_string(),
+            match &app.settings_problem {
+                Some(_) => {
+                    "Your settings file couldn't be read: nothing is saved over it".to_string()
+                }
+                None => {
+                    "Saved as you change them · ←→ or space to change · ⏎ on an action".to_string()
+                }
             },
         ),
         Tab::OverTime => (
@@ -625,6 +641,80 @@ fn draw_suggestion_details(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
+    // Headings are full-width lines; items are label + value.
+    let lines: Vec<Line> = SETTING_ROWS
+        .iter()
+        .enumerate()
+        .map(|(i, r)| match *r {
+            SRow::Heading(t) => Line::from(Span::styled(format!("  {t}"), accent().bold())),
+            SRow::Item(k) => {
+                let (label, value, _) = app.setting_text(k);
+                let selected = i == app.settings_sel;
+                let line = Line::from(vec![
+                    Span::styled(if selected { "❯ " } else { "  " }, accent().bold()),
+                    Span::raw(format!("  {label:<26}")),
+                    Span::styled(
+                        value,
+                        if selected {
+                            Style::new().bold()
+                        } else {
+                            muted()
+                        },
+                    ),
+                ]);
+                if selected {
+                    line.style(th().selected())
+                } else {
+                    line
+                }
+            }
+        })
+        .collect();
+    // Keep the selection in view.
+    let h = area.height as usize;
+    let top = app.settings_sel.saturating_sub(h.saturating_sub(2));
+    f.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), area);
+}
+
+fn draw_setting_details(f: &mut Frame, app: &App, area: Rect) {
+    let Some(k) = app.settings_row() else {
+        f.render_widget(Paragraph::new("").block(section("About")), area);
+        return;
+    };
+    let (label, _, help) = app.setting_text(k);
+    let mut lines = vec![Line::from(Span::styled(format!("  {help}"), muted()))];
+    if k == super::app::SKey::RunNow
+        && let Some(r) = &app.schedule.last
+    {
+        for fo in &r.folders {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "  {}: {}",
+                    tilde(&fo.root),
+                    fo.error.clone().unwrap_or_else(|| human_bytes(fo.bytes))
+                ),
+                muted(),
+            )));
+        }
+        if r.full_disk_access == Some(false) {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "  The job had no Full Disk Access: add {} in System Settings → Privacy & Security → Full Disk Access.",
+                    app.schedule.program.as_deref().unwrap_or("the program")
+                ),
+                Style::new().fg(th().caution),
+            )));
+        }
+    }
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(section(label)),
+        area,
+    );
+}
+
 /// The Suggestions tab's "over time" lines, with where to see more.
 fn draw_overtime_summary(f: &mut Frame, lines: &[String], area: Rect) {
     if lines.is_empty() {
@@ -648,6 +738,31 @@ fn draw_overtime(f: &mut Frame, app: &App, area: Rect) {
     // Headings span the whole width: drawn over their (empty) table rows below.
     let heading = |s: Section| -> Line<'static> {
         let (title, empty) = match s {
+            Section::Growth if ot.trend.is_some() => {
+                let t = ot.trend.as_ref().unwrap();
+                let (first, last) = (t.total[0], *t.total.last().unwrap());
+                return Line::from(vec![
+                    Span::styled(
+                        format!(
+                            "Over {} days: {} → {} ({})  ",
+                            (t.at.last().unwrap() - t.at[0] + 43_200) / 86_400,
+                            human_bytes(first),
+                            human_bytes(last),
+                            signed(last as i64 - first as i64)
+                        ),
+                        accent().bold(),
+                    ),
+                    Span::styled(sparkline(&t.total, 30), accent()),
+                    Span::styled(
+                        if t.series.is_empty() {
+                            "  Nothing grew by enough to list."
+                        } else {
+                            ""
+                        },
+                        muted(),
+                    ),
+                ]);
+            }
             Section::Growth => (
                 match &ot.growth {
                     Some(g) => format!(
@@ -715,6 +830,23 @@ fn draw_overtime(f: &mut Frame, app: &App, area: Rect) {
                             format!("now {}", human_bytes(c.after)),
                             muted(),
                         )),
+                    ])
+                }
+                OtRow::Trend(j) => {
+                    let s = &ot.trend.as_ref().unwrap().series[j];
+                    let first = s.sizes[0];
+                    Row::new(vec![
+                        Cell::from(Line::from(signed(s.delta())).right_aligned()),
+                        Cell::from(Span::styled(
+                            if first == 0 {
+                                "new".to_string()
+                            } else {
+                                format!("was {}", human_bytes(first))
+                            },
+                            muted(),
+                        )),
+                        Cell::from(middle_ellipsis(&tilde(&s.path), path_width)),
+                        Cell::from(Span::styled(sparkline(&s.sizes, 26), accent())),
                     ])
                 }
                 OtRow::Versions(j) => {
@@ -821,6 +953,35 @@ fn draw_ot_details(f: &mut Frame, app: &App, area: Rect) {
             }
             "Grew"
         }
+        OtRow::Trend(j) => {
+            let t = ot.trend.as_ref().unwrap();
+            let s = &t.series[j];
+            let (first, last) = (s.sizes[0], *s.sizes.last().unwrap());
+            lines.push(Line::from(format!(
+                "  {}: {} → {} ({}) from {} to {}.",
+                tilde(&s.path),
+                human_bytes(first),
+                human_bytes(last),
+                signed(s.delta()),
+                crate::date(t.at[0]),
+                crate::date(*t.at.last().unwrap())
+            )));
+            let width = area.width.saturating_sub(6) as usize;
+            lines.push(Line::from(Span::styled(
+                format!("  {}", sparkline(&s.sizes, width.min(s.sizes.len() * 3))),
+                accent(),
+            )));
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "  One point per day with a scan ({} scans). Lowest {}, highest {}.",
+                    s.sizes.len(),
+                    human_bytes(*s.sizes.iter().min().unwrap()),
+                    human_bytes(*s.sizes.iter().max().unwrap())
+                ),
+                muted(),
+            )));
+            "Trend"
+        }
         OtRow::Versions(j) => {
             let g = &ot.versions.groups[j];
             let room = area.height.saturating_sub(3) as usize;
@@ -918,6 +1079,30 @@ fn draw_ot_details(f: &mut Frame, app: &App, area: Rect) {
             .block(section(title)),
         area,
     );
+}
+
+/// Values as a block sparkline `width` cells wide (each value stretched over
+/// whole cells; the latest values if there are more than cells), scaled from
+/// the lowest to the highest value.
+fn sparkline(values: &[u64], width: usize) -> String {
+    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    if values.is_empty() || width == 0 {
+        return String::new();
+    }
+    let values = &values[values.len().saturating_sub(width)..];
+    let (lo, hi) = (*values.iter().min().unwrap(), *values.iter().max().unwrap());
+    let per = (width / values.len()).max(1);
+    values
+        .iter()
+        .flat_map(|&v| {
+            let i = if hi == lo {
+                0
+            } else {
+                ((v - lo) as f64 / (hi - lo) as f64 * 7.0).round() as usize
+            };
+            std::iter::repeat_n(BARS[i], per)
+        })
+        .collect()
 }
 
 /// What a duplicate copy's action is called, and its colour.
@@ -1189,6 +1374,14 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
                 ("⏎", "show"),
                 ("?", "help"),
             ]),
+            Tab::Settings => key_hints(&[
+                ("↑↓", "move"),
+                ("←→ space", "change"),
+                ("⏎", "run / open"),
+                ("m", "remembered"),
+                ("?", "help"),
+                ("q", "quit"),
+            ]),
             Tab::OverTime => key_hints(&[
                 ("↑↓", "move"),
                 ("←→", "version"),
@@ -1230,8 +1423,8 @@ fn draw_modal(f: &mut Frame, modal: &Modal) {
                 "Keys".to_string(),
                 Text::from(vec![
                     row(
-                        "tab  1  2  3  4",
-                        "switch between Suggestions, Browse, Duplicates, Over time",
+                        "tab  1 … 5",
+                        "switch between Suggestions, Browse, Duplicates, Over time, Settings (also ,)",
                     ),
                     row("↑ ↓  j k", "move (PgUp / PgDn move faster)"),
                     row("⏎ → l", "open folder · show suggestion in the browser"),
@@ -1571,6 +1764,14 @@ mod tests {
     /// DISKWISE_RENDER_DIR to also write each screen's cells as JSON):
     /// DISKWISE_SNAPSHOT=snap.json cargo test -p diskwise-cli render_real -- --ignored --nocapture
     #[test]
+    fn sparklines() {
+        assert_eq!(sparkline(&[0, 7, 14], 3), "▁▅█");
+        assert_eq!(sparkline(&[5, 5], 4), "▁▁▁▁");
+        assert_eq!(sparkline(&[0, 1, 2, 3], 2), "▁█");
+        assert_eq!(sparkline(&[], 4), "");
+    }
+
+    #[test]
     fn middle_ellipsis_keeps_both_ends() {
         let p = "~/Development/stilson-road/originals/frames/1VDJNC0020081.tif.gz";
         let s = middle_ellipsis(p, 40);
@@ -1638,6 +1839,11 @@ mod tests {
         show("overtime-version", &app);
         app.select_last();
         show("overtime-cold", &app);
+        app.set_tab(Tab::Settings);
+        show("settings", &app);
+        app.move_ot(0);
+        app.select_last();
+        show("settings-last", &app);
     }
 
     #[test]

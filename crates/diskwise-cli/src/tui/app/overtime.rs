@@ -15,6 +15,8 @@ pub enum OtRow {
     Heading(Section),
     /// Index into `growth.grew`.
     Grew(usize),
+    /// Index into `trend.series` (listed instead of `Grew` when there's a trend).
+    Trend(usize),
     /// Index into `versions.groups`.
     Versions(usize),
     /// Index into `cold.items`.
@@ -33,7 +35,12 @@ impl App {
     /// Quick: it reads the scan, one saved scan and a few file stats.
     pub fn refresh_overtime(&mut self) {
         let selected = self.ot_row().map(|r| self.ot_key(r));
-        let ot = overtime::check(&self.snap, &self.prefs, history_location().as_deref());
+        let ot = overtime::check(
+            &self.snap,
+            &self.prefs,
+            &self.settings,
+            history_location().as_deref(),
+        );
         self.ot_rows = rows(&ot);
         self.ot = Some(ot);
         // Keep the selection on the same thing if it's still listed.
@@ -52,6 +59,7 @@ impl App {
         Some(match row {
             OtRow::Heading(_) => return None,
             OtRow::Grew(i) => format!("g{}", ot.growth.as_ref()?.grew.get(i)?.path),
+            OtRow::Trend(i) => format!("t{}", ot.trend.as_ref()?.series.get(i)?.path),
             OtRow::Versions(i) => format!("v{}", ot.versions.groups.get(i)?.id()),
             OtRow::Cold(i) => format!("c{}", ot.cold.items.get(i)?.path),
         })
@@ -91,6 +99,7 @@ impl App {
         Some(match self.ot_row()? {
             OtRow::Heading(_) => return None,
             OtRow::Grew(i) => ot.growth.as_ref()?.grew.get(i)?.path.clone(),
+            OtRow::Trend(i) => ot.trend.as_ref()?.series.get(i)?.path.clone(),
             OtRow::Versions(i) => {
                 let g = ot.versions.groups.get(i)?;
                 g.versions.get(self.version_sel)?.path.clone()
@@ -129,7 +138,7 @@ impl App {
         };
         let msg = match row {
             OtRow::Heading(_) => return,
-            OtRow::Grew(_) => {
+            OtRow::Grew(_) | OtRow::Trend(_) => {
                 self.status = Some("Growth is only information: ⏎ shows it in Browse.".into());
                 return;
             }
@@ -179,9 +188,7 @@ impl App {
         let Some(ot) = &self.ot else {
             return Vec::new();
         };
-        ot.growth
-            .as_ref()
-            .map(overtime::growth_line)
+        overtime::growth_summary(ot, self.settings.min_change())
             .into_iter()
             .chain(overtime::versions_line(&ot.versions))
             .chain(overtime::cold_line(&ot.cold, ot.min_age_days))
@@ -191,8 +198,12 @@ impl App {
 
 fn rows(ot: &OverTime) -> Vec<OtRow> {
     let mut out = vec![OtRow::Heading(Section::Growth)];
-    if let Some(g) = &ot.growth {
-        out.extend((0..g.grew.len()).map(OtRow::Grew));
+    // With days of history, the biggest growers over the period; else what
+    // grew since the earlier scan.
+    match (&ot.trend, &ot.growth) {
+        (Some(t), _) => out.extend((0..t.series.len()).map(OtRow::Trend)),
+        (None, Some(g)) => out.extend((0..g.grew.len()).map(OtRow::Grew)),
+        _ => {}
     }
     out.push(OtRow::Heading(Section::Versions));
     out.extend((0..ot.versions.groups.len()).map(OtRow::Versions));

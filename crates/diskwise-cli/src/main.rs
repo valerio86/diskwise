@@ -83,9 +83,10 @@ enum Command {
         /// Your own rules file (TOML); its rules take priority over the built-in ones.
         #[arg(long)]
         rules: Option<PathBuf>,
-        /// Colours: detected from the terminal by default (NO_COLOR is honoured).
-        #[arg(long, value_enum, default_value = "auto")]
-        color: tui::theme::ColorMode,
+        /// Colours (default: as in the settings, else detected from the
+        /// terminal; NO_COLOR is honoured).
+        #[arg(long, value_enum)]
+        color: Option<tui::theme::ColorMode>,
         /// Also descend into other mounted filesystems.
         #[arg(long)]
         cross_mounts: bool,
@@ -145,12 +146,13 @@ enum Command {
         /// Use a saved snapshot instead of scanning.
         #[arg(long)]
         from: Option<PathBuf>,
-        /// Unchanged for at least this many years.
-        #[arg(long, default_value_t = 2.0)]
-        years: f64,
-        /// Only list things at least this big (e.g. 100M, 1G).
-        #[arg(long, default_value = "100M", value_parser = parse_size_arg)]
-        min_size: u64,
+        /// Unchanged for at least this many years (default: as in the settings, 2).
+        #[arg(long)]
+        years: Option<f64>,
+        /// Only list things at least this big, e.g. 100M, 1G (default: as in
+        /// the settings, 100 MB).
+        #[arg(long, value_parser = parse_size_arg)]
+        min_size: Option<u64>,
         /// How many items to list per folder.
         #[arg(long, default_value_t = 8)]
         top: usize,
@@ -168,15 +170,29 @@ enum Command {
         /// there is one, else the last scan).
         #[arg(long)]
         days: Option<f64>,
-        /// Only list changes at least this big (e.g. 100M, 1G).
-        #[arg(long, default_value = "100M", value_parser = parse_size_arg)]
-        min_change: u64,
+        /// Only list changes at least this big, e.g. 100M, 1G (default: as in
+        /// the settings, 100 MB).
+        #[arg(long, value_parser = parse_size_arg)]
+        min_change: Option<u64>,
         /// List the saved scans of the folder instead.
         #[arg(long)]
         list: bool,
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Take today's snapshots for growth over time (what the daily job runs):
+    /// scan the folders chosen in the settings and keep each scan.
+    Snapshot {
+        /// Run as the daily job (skips on battery if the settings say so).
+        #[arg(long, hide = true)]
+        scheduled: bool,
+    },
+    /// Daily snapshots, run by the system (launchd on macOS, a systemd user
+    /// timer on Linux), so growth can be followed without opening diskwise.
+    Schedule {
+        #[command(subcommand)]
+        action: ScheduleCmd,
     },
     /// List the rules in effect.
     Rules {
@@ -187,6 +203,25 @@ enum Command {
         #[arg(long)]
         os: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ScheduleCmd {
+    /// Turn daily snapshots on (or change when they run).
+    On {
+        /// Time of day, HH:MM (default: as in the settings).
+        #[arg(long)]
+        at: Option<String>,
+        /// Folders to snapshot, replacing the settings' list (default: the
+        /// whole disk). Give `/` for the whole disk.
+        folders: Vec<PathBuf>,
+    },
+    /// Turn daily snapshots off (the saved history stays).
+    Off,
+    /// Show whether they're on and how the last run went.
+    Status,
+    /// Run the job now, as the system would (tests Full Disk Access).
+    Run,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -280,6 +315,11 @@ fn main() -> Result<()> {
             color,
             cross_mounts,
         } => {
+            let color = color.unwrap_or_else(|| {
+                use clap::ValueEnum;
+                tui::theme::ColorMode::from_str(&load_settings().tui.color, true)
+                    .unwrap_or(tui::theme::ColorMode::Auto)
+            });
             tui::run(tui::Options {
                 root: path,
                 from,
@@ -352,9 +392,14 @@ fn main() -> Result<()> {
             json,
         } => {
             let snap = home_snapshot(path, from)?;
+            let settings = load_settings();
+            let years = years.unwrap_or(settings.cold.years);
+            if !(0.25..=50.0).contains(&years) {
+                anyhow::bail!("--years must be between 0.25 and 50");
+            }
             let opts = diskwise_core::cold::Options {
                 min_age_days: (years * 365.0).round().max(1.0) as u32,
-                min_size,
+                min_size: min_size.unwrap_or(settings.cold.min_size_mb * 1_000_000),
             };
             // Ages count from the scan, not from now.
             let report = diskwise_core::cold::find(&snap, snap.scanned_at, opts, &load_prefs());
@@ -373,14 +418,25 @@ fn main() -> Result<()> {
         } => {
             use diskwise_core::history;
             let dir = history::default_dir().context("HOME isn't set")?;
+            // Default: what the daily snapshots cover, if they're on (their
+            // history is what there is to compare with); else the home folder.
+            // `/` means the whole disk, as the daily job scans it.
             let path = match path {
+                Some(p) if p == Path::new("/") => PathBuf::from(DEFAULT_ROOT),
                 Some(p) => p,
+                None if diskwise_core::schedule::status().installed => {
+                    diskwise_core::schedule::roots(&load_settings())
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| PathBuf::from(DEFAULT_ROOT))
+                }
                 None => home()?,
             };
             if list {
                 let root = fs::canonicalize(&path)
                     .with_context(|| format!("reading {}", path.display()))?;
-                let saved = history::list(&dir, &root.display().to_string());
+                let kind = history::Kind::default_for(&root.display().to_string());
+                let saved = history::list(&dir, &kind);
                 if saved.is_empty() {
                     println!("No saved scans of {} yet.", path.display());
                 }
@@ -411,6 +467,7 @@ fn main() -> Result<()> {
                 );
                 return Ok(());
             };
+            let min_change = min_change.unwrap_or_else(|| load_settings().min_change());
             let growth = history::compare(&before, &snap, min_change);
             if json {
                 println!("{}", serde_json::to_string_pretty(&growth)?);
@@ -418,6 +475,30 @@ fn main() -> Result<()> {
                 print_growth(&growth, &snap);
             }
         }
+        Command::Snapshot { scheduled } => {
+            let settings = load_settings();
+            let run = diskwise_core::schedule::run_snapshots(&settings, now(), scheduled);
+            for f in &run.folders {
+                match &f.error {
+                    Some(e) => eprintln!("{}: {e}", f.root),
+                    None => println!(
+                        "{}: {}{}",
+                        f.root,
+                        human_bytes(f.bytes),
+                        if f.unreadable > 0 {
+                            format!(" ({} folders couldn't be read)", f.unreadable)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                }
+            }
+            println!("{}", run.message);
+            if !run.ok {
+                std::process::exit(1);
+            }
+        }
+        Command::Schedule { action } => schedule(action)?,
         Command::Rules { rules, os } => {
             let p = match os.as_deref() {
                 None => platform::CURRENT,
@@ -482,6 +563,114 @@ fn remember(snap: &Snapshot) {
     if let Err(e) = diskwise_core::history::remember(snap) {
         eprintln!("Note: {e}");
     }
+}
+
+/// The saved settings (defaults, with a note, if unreadable).
+fn load_settings() -> diskwise_core::settings::Settings {
+    use diskwise_core::settings::Settings;
+    match Settings::default_path().map(|p| Settings::load(&p)) {
+        Some(Ok(s)) => s,
+        Some(Err(e)) => {
+            eprintln!("Note: {e}");
+            Settings::default()
+        }
+        None => Settings::default(),
+    }
+}
+
+fn schedule(action: ScheduleCmd) -> Result<()> {
+    use diskwise_core::schedule;
+    use diskwise_core::settings::Settings;
+    match action {
+        ScheduleCmd::On { at, folders } => {
+            let path = Settings::default_path().context("HOME isn't set")?;
+            // Never write over settings that didn't parse.
+            let mut settings = Settings::load(&path).map_err(anyhow::Error::msg)?;
+            if let Some(at) = at {
+                diskwise_core::settings::parse_time(&at)
+                    .with_context(|| format!("{at:?} isn't a time like 09:30"))?;
+                settings.snapshots.time = at;
+            }
+            if !folders.is_empty() {
+                settings.snapshots.folders = folders
+                    .iter()
+                    .map(|f| {
+                        let real = fs::canonicalize(f)
+                            .with_context(|| format!("reading {}", f.display()))?;
+                        Ok(platform::CURRENT.display_path(&real.display().to_string()))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+            }
+            settings.save(&path)?;
+            let program = std::env::current_exe().context("finding this program")?;
+            schedule::install(
+                &program,
+                &["snapshot", "--scheduled"],
+                &settings.snapshots.time,
+            )
+            .map_err(anyhow::Error::msg)?;
+            let what = if settings.snapshots.folders.is_empty() {
+                "the whole disk".to_string()
+            } else {
+                settings.snapshots.folders.join(", ")
+            };
+            println!(
+                "Daily snapshots are on: {what}, at {} (or when the computer next wakes).",
+                settings.snapshots.time
+            );
+            println!("The job runs {}.", program.display());
+            if platform::CURRENT.os == "macos" {
+                println!(
+                    "It needs Full Disk Access of its own: System Settings → Privacy & Security → Full Disk Access → + → that file. Then `diskwise schedule run` and `diskwise schedule status` to check."
+                );
+            }
+        }
+        ScheduleCmd::Off => {
+            schedule::uninstall().map_err(anyhow::Error::msg)?;
+            println!("Daily snapshots are off. Saved scans are kept.");
+        }
+        ScheduleCmd::Run => {
+            schedule::run_now().map_err(anyhow::Error::msg)?;
+            println!("Started. `diskwise schedule status` shows how it went once it's done.");
+        }
+        ScheduleCmd::Status => {
+            let s = schedule::status();
+            if s.installed {
+                println!(
+                    "On: daily at {}, running {}{}.",
+                    s.time.as_deref().unwrap_or("?"),
+                    s.program.as_deref().unwrap_or("?"),
+                    if s.program_missing {
+                        " (missing! turn it on again)"
+                    } else {
+                        ""
+                    }
+                );
+            } else {
+                println!("Off. `diskwise schedule on` turns daily snapshots on.");
+            }
+            match &s.last {
+                Some(r) => {
+                    println!("Last run {}: {}", date_time(r.at), r.message);
+                    for f in &r.folders {
+                        println!(
+                            "  {}: {}",
+                            f.root,
+                            f.error.clone().unwrap_or_else(|| human_bytes(f.bytes))
+                        );
+                    }
+                    if r.full_disk_access == Some(false) {
+                        println!(
+                            "  It had no Full Disk Access: add {} in System Settings → Privacy & Security → Full Disk Access.",
+                            s.program.as_deref().unwrap_or("the program")
+                        );
+                    }
+                }
+                None => println!("No run yet."),
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The saved duplicate/keep choices (defaults, with a note, if unreadable).

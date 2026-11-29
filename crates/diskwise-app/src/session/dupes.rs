@@ -127,6 +127,12 @@ impl Session {
     /// Prepare a background check, or say why there won't be one.
     pub fn begin_dupes(&mut self) -> Option<DupeJob> {
         self.dupe_generation += 1;
+        if !self.settings.checks.duplicates {
+            self.dupe_groups.clear();
+            self.dupe_status =
+                DupeStatus::Unavailable("Duplicates are turned off in Settings.".into());
+            return None;
+        }
         if !self.live {
             self.dupe_status = DupeStatus::Unavailable(
                 "Duplicates are checked on a fresh scan only. Scan again to see them.".into(),

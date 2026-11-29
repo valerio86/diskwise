@@ -13,7 +13,7 @@ how to use it; this file covers how to work on it and what's next.
 | — | Linux support (CI on Ubuntu + macOS) | done |
 | 3a | Terminal UI `diskwise tui` | done |
 | 3b | Desktop app (Tauri 2), `crates/diskwise-app` | first version done |
-| 4 | Duplicates, older versions, growth ("correlation" findings) | done: duplicates (4.1, 4.2), 4.3 versions/cold/growth in core, CLI, TUI and desktop |
+| 4 | Duplicates, older versions, growth ("correlation" findings) | done: duplicates (4.1, 4.2), 4.3 versions/cold/growth, settings, daily snapshots, growth trend |
 | 5 | Optional local LLM to explain unrecognised folders | planned below |
 
 Four code reviews have been done and every finding fixed (commits 1ad8f48,
@@ -394,6 +394,53 @@ the row: drawn over empty table rows using `TableState::offset`.
 - Seen once: `dupes::tests::apfs_clones_free_nothing` failed in one full run
   and passed in 7 reruns (with and without these changes): an APFS
   private-size timing flake, pre-existing.
+
+### Settings, daily snapshots, growth trend: done (2026-11-29)
+
+The user asked for these after 4.3 (cron-like snapshots for growth, a
+settings place, the LLM switch). Decisions: desktop Settings is a window (⌘,
+and a gear), the TUI a 5th tab (also `,`); the trend is change since the first
+scan, not stacked totals (80 GB bars that differ by 2 GB look the same), with
+the top 10 growers as small multiples on a shared scale (desktop) or block
+sparklines (TUI).
+- `settings.rs`: `Settings` (snapshots: time/folders/skip_on_battery/
+  keep_days; checks on/off; cold years/min size; growth min change/trend
+  days; llm placeholder, off; tui colour). `load` errors on a bad file (never
+  saved over, like Prefs), `sane()` clamps, `current()` for read-only use.
+  Whether snapshots are on is whether the job is installed, not a setting.
+- `schedule.rs`: launchd agent `io.github.diskwise.snapshot` (Background,
+  LowPriorityIO, Nice 10) / systemd user timer `diskwise-snapshot`
+  (Persistent, idle I/O); no systemd → error with a crontab line. Runs the
+  installing program (`diskwise snapshot --scheduled`, app `--snapshot`).
+  `run_snapshots` sets nice 10, skips on battery only when scheduled
+  (`pmset -g batt` / `/sys/class/power_supply`), scans each folder (`/` → the
+  platform's default root, so it matches the app's whole-disk scans; no
+  duplicate candidates), `history::remember`s, records `snapshots.json`
+  (message, per-folder size/unreadable/error, FDA probe: ~/Library/Safari,
+  Mail, Messages). A whole-disk snapshot took 8 s here. Installing was NOT
+  exercised on this Mac (it's a system change: left for the user to try).
+- `history::trend`: same-way scans in the last `trend_days`, one per local
+  day, today = the scan at hand; series = `compare(first, now).grew` top 10,
+  sized per scan by path. Needs 3+ points. `overtime::trend_line` /
+  `growth_summary` give the Suggestions line (trend if any).
+- Chart colour: `--series` (#8d8ff7 dark, #5b62c9 light), validated with the
+  dataviz validator against --bg and --panel; the dark accent itself failed
+  (too pale/grey for a mark). Hover crosshair + tooltip and a table view;
+  the hover wasn't exercised (headless preview can't hover).
+- Review (10 findings, all fixed): "Run now" skipped on battery (now a
+  `snapshot-now` marker lets that run through); history pruned across ways of
+  scanning (now `history::Kind` = root + min_node_size + one_filesystem, each
+  pruned on its own; default-option scans keep the old root-only file tag);
+  `diskwise growth` never found the daily history (now defaults to the
+  snapshot folder when the job is on, and `/` means the platform's default
+  root); a stale desktop refresh could undo a just-made choice (`set_overtime`
+  drops results whose prefs/settings/scan changed); keep_days counted entries
+  (now days of age); systemd `%` specifiers; `--years` range; dedup of
+  folders; year/min-change labels in the desktop.
+- Visual QA with synthetic history: 20 days generated from a real scan (in
+  the job's tmp, not kept); `DISKWISE_HISTORY=<dir>` for both the TUI render
+  test and the desktop fixture writer; preview `tab=overtime&ot=t:` (overview)
+  or `ot=t:<path>`, `settings=1|on|nofda`.
 
 Open follow-ups for 4.3:
 - Possible: `foo.tif` next to/elsewhere from `foo.tif.gz` (an uncompressed copy

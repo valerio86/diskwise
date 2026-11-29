@@ -212,6 +212,16 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
         return;
     }
+    if app.tab == app::Tab::Settings {
+        match key.code {
+            KeyCode::Left | KeyCode::Char('h') => return app.adjust_setting(-1),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
+                return app.adjust_setting(1);
+            }
+            KeyCode::Char('m') => return app.open_remembered(),
+            _ => {}
+        }
+    }
     if app.tab == app::Tab::OverTime {
         match key.code {
             KeyCode::Left | KeyCode::Char('h') => return app.move_version(-1),
@@ -244,10 +254,11 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace => app.up(),
         KeyCode::Tab => app.toggle_tab(),
         KeyCode::BackTab => app.toggle_tab_back(),
-        KeyCode::Char('1') => app.tab = app::Tab::Suggestions,
-        KeyCode::Char('2') => app.tab = app::Tab::Browse,
-        KeyCode::Char('3') => app.tab = app::Tab::Duplicates,
-        KeyCode::Char('4') => app.tab = app::Tab::OverTime,
+        KeyCode::Char('1') => app.set_tab(app::Tab::Suggestions),
+        KeyCode::Char('2') => app.set_tab(app::Tab::Browse),
+        KeyCode::Char('3') => app.set_tab(app::Tab::Duplicates),
+        KeyCode::Char('4') => app.set_tab(app::Tab::OverTime),
+        KeyCode::Char('5') | KeyCode::Char(',') => app.set_tab(app::Tab::Settings),
         KeyCode::Char('s') => app.cycle_sort(),
         KeyCode::Char('d') | KeyCode::Delete => app.request_trash(),
         KeyCode::Char('r') => app.rescan_requested = true,

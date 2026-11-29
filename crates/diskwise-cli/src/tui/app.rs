@@ -9,8 +9,10 @@ use diskwise_core::{Finding, Node, NodeKind, Platform, Snapshot};
 
 mod dupes;
 mod overtime;
+mod settings;
 pub use dupes::{DupeGroup, DupeState, PlanItem};
 pub use overtime::{OtRow, Section};
+pub use settings::{ROWS as SETTING_ROWS, SKey, SRow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -18,6 +20,7 @@ pub enum Tab {
     Suggestions,
     Duplicates,
     OverTime,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +142,14 @@ pub struct App {
     pub ot_sel: usize,
     /// Which version of the selected group is selected (0 = the newest).
     pub version_sel: usize,
+    // ── Settings tab ──
+    pub settings: diskwise_core::settings::Settings,
+    /// None in tests, and when the saved file couldn't be read.
+    settings_path: Option<std::path::PathBuf>,
+    /// The saved settings exist but couldn't be read (so they're never changed).
+    pub settings_problem: Option<String>,
+    pub settings_sel: usize,
+    pub schedule: diskwise_core::schedule::Status,
 }
 
 impl App {
@@ -182,7 +193,25 @@ impl App {
             ot_rows: Vec::new(),
             ot_sel: 0,
             version_sel: 0,
+            settings: Default::default(),
+            settings_path: None,
+            settings_problem: None,
+            settings_sel: 1,
+            schedule: Default::default(),
         };
+        if let Some(path) = settings::settings_location() {
+            match diskwise_core::settings::Settings::load(&path) {
+                Ok(s) => {
+                    app.settings = s;
+                    app.settings_path = Some(path);
+                }
+                Err(e) => {
+                    app.status = Some(e.clone());
+                    app.settings_problem = Some(e);
+                }
+            }
+        }
+        app.refresh_schedule();
         if let Some(path) = dupes::prefs_location() {
             match diskwise_core::dupes::Prefs::load(&path) {
                 Ok(p) => {
@@ -312,6 +341,7 @@ impl App {
             Tab::Suggestions => self.suggestion = step(self.suggestion, delta, self.findings.len()),
             Tab::Duplicates => self.move_dupe(delta),
             Tab::OverTime => self.move_ot(delta),
+            Tab::Settings => self.move_setting(delta),
         }
     }
 
@@ -321,6 +351,7 @@ impl App {
             Tab::Suggestions => self.suggestion = 0,
             Tab::Duplicates => self.move_dupe(isize::MIN / 2),
             Tab::OverTime => self.move_ot(isize::MIN / 2),
+            Tab::Settings => self.move_setting(isize::MIN / 2),
         }
     }
 
@@ -330,6 +361,7 @@ impl App {
             Tab::Suggestions => self.suggestion = self.findings.len().saturating_sub(1),
             Tab::Duplicates => self.move_dupe(isize::MAX / 2),
             Tab::OverTime => self.move_ot(isize::MAX / 2),
+            Tab::Settings => self.move_setting(isize::MAX / 2),
         }
     }
 
@@ -377,6 +409,7 @@ impl App {
             }
             Tab::Duplicates => self.reveal_copy(),
             Tab::OverTime => self.reveal_ot(),
+            Tab::Settings => self.adjust_setting(1),
         }
     }
 
@@ -425,17 +458,34 @@ impl App {
             Tab::Suggestions => Tab::Browse,
             Tab::Browse => Tab::Duplicates,
             Tab::Duplicates => Tab::OverTime,
-            Tab::OverTime => Tab::Suggestions,
+            Tab::OverTime => Tab::Settings,
+            Tab::Settings => Tab::Suggestions,
         };
+        self.tab_opened();
     }
 
     pub fn toggle_tab_back(&mut self) {
         self.tab = match self.tab {
-            Tab::Suggestions => Tab::OverTime,
+            Tab::Suggestions => Tab::Settings,
             Tab::Browse => Tab::Suggestions,
             Tab::Duplicates => Tab::Browse,
             Tab::OverTime => Tab::Duplicates,
+            Tab::Settings => Tab::OverTime,
         };
+        self.tab_opened();
+    }
+
+    /// Switch to `tab` (number keys).
+    pub fn set_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.tab_opened();
+    }
+
+    /// The Settings tab shows the job as it is now (a run may have finished).
+    fn tab_opened(&mut self) {
+        if self.tab == Tab::Settings {
+            self.refresh_schedule();
+        }
     }
 
     pub fn cycle_sort(&mut self) {
@@ -465,6 +515,7 @@ impl App {
         }
         match self.tab {
             Tab::Duplicates => self.request_dupe_actions(),
+            Tab::Settings => {}
             Tab::OverTime => {
                 self.status = Some(
                     "Over time only shows things: ⏎ shows one in Browse, where d moves it to the Trash."

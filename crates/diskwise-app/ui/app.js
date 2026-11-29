@@ -1172,11 +1172,12 @@ function overTimeLines() {
           h("button", { type: "button", class: "link", onclick: () => showOverTime(key) }, text),
         )
       : null;
-  const g = o.growth?.grew?.[0];
+  const g = o.trend ? { path: "" } : o.growth?.grew?.[0];
+  const gKey = o.trend ? "t:" : "g:";
   const v = o.versions.groups[0];
   const c = o.cold.items[0];
   const lines = [
-    line(o.growth_line, g ? `g:${g.path}` : null),
+    line(o.growth_line, g ? `${gKey}${g.path}` : null),
     line(o.versions_line, v ? `v:${v.versions[0].path}` : null),
     line(o.cold_line, c ? `c:${c.path}` : null),
   ].filter(Boolean);
@@ -1200,7 +1201,7 @@ function otKeys() {
   const o = state.overtime;
   if (!o) return [];
   return [
-    ...(o.growth?.grew ?? []).map((c) => `g:${c.path}`),
+    ...(o.trend ? ["t:", ...o.trend.series.map((s) => `t:${s.path}`)] : (o.growth?.grew ?? []).map((c) => `g:${c.path}`)),
     ...o.versions.groups.map((g) => `v:${g.versions[0].path}`),
     ...o.cold.items.map((c) => `c:${c.path}`),
   ];
@@ -1211,6 +1212,8 @@ function showOverTime(key) {
   if (key) showOt(key);
 }
 
+/** 2 → "2", 1.5 → "1.5" (years in labels). */
+const years = (y) => String(Math.round(y * 10) / 10);
 const signed = (n) => (n < 0 ? `−${bytes(-n)}` : `+${bytes(n)}`);
 const shortDate = (unix) => new Date(unix * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 const month = (unix) => new Date(unix * 1000).toLocaleDateString(undefined, { month: "short", year: "numeric" });
@@ -1222,14 +1225,21 @@ function renderOverTime() {
   fill(
     $("ot-totals"),
     o.notice ? h("p", { class: "warning", style: { flexBasis: "100%", margin: 0 } }, o.notice) : null,
-    h(
-      "div",
-      { class: "total" },
-      h("span", { class: "amount" }, g ? signed(g.after - g.before) : "—"),
-      h("span", { class: "label" }, g ? `since ${shortDate(g.since)}` : "no earlier scan yet"),
-    ),
+    o.trend
+      ? h(
+          "div",
+          { class: "total" },
+          h("span", { class: "amount" }, signed(o.trend.total[o.trend.total.length - 1] - o.trend.total[0])),
+          h("span", { class: "label" }, `over ${Math.round((o.trend.at[o.trend.at.length - 1] - o.trend.at[0]) / 86400)} days`),
+        )
+      : h(
+          "div",
+          { class: "total" },
+          h("span", { class: "amount" }, g ? signed(g.after - g.before) : "—"),
+          h("span", { class: "label" }, g ? `since ${shortDate(g.since)}` : "no earlier scan yet"),
+        ),
     h("div", { class: "total" }, h("span", { class: "amount" }, bytes(o.versions.groups.reduce((a, x) => a + x.older, 0))), h("span", { class: "label" }, "in older versions")),
-    h("div", { class: "total" }, h("span", { class: "amount" }, bytes(o.cold.items.reduce((a, x) => a + x.allocated, 0))), h("span", { class: "label" }, `unchanged for ${o.min_age_years}+ years`)),
+    h("div", { class: "total" }, h("span", { class: "amount" }, bytes(o.cold.items.reduce((a, x) => a + x.allocated, 0))), h("span", { class: "label" }, `unchanged for ${years(o.min_age_years)}+ years`)),
     h(
       "div",
       { class: "unreadable" },
@@ -1253,12 +1263,32 @@ function renderOverTime() {
   const gMax = largest(grew.map((c) => c.after - c.before));
   const vMax = largest(o.versions.groups.map((x) => x.older));
   const cMax = largest(o.cold.items.map((x) => x.allocated));
+  const t = o.trend;
+  const days = t ? Math.round((t.at[t.at.length - 1] - t.at[0]) / 86400) : 0;
+  const trendRow = (key, title, sub, values) =>
+    h(
+      "button",
+      { type: "button", class: "sg-row", "data-id": key, title: key.slice(2) || state.summary?.root, "aria-current": key === state.ot ? "true" : null, onclick: () => showOt(key) },
+      h("span", { class: "sg-title" }, title, " ", h("span", { class: "dp-sub" }, sub)),
+      h("span", { class: "sg-size" }, signed(values[values.length - 1] - values[0])),
+      spark(values),
+    );
   fill(
     $("ot-list"),
-    section(
+    t
+      ? section(
+          `Over ${days} days`,
+          [
+            trendRow("t:", `All of ${baseName(state.summary?.root ?? "/") || "the disk"}`, `· ${bytes(t.total[t.total.length - 1])}`, t.total),
+            ...t.series.map((s) => trendRow(`t:${s.path}`, baseName(s.path), s.sizes[0] ? `· was ${bytes(s.sizes[0])}` : "· new", s.sizes)),
+          ],
+          "",
+        )
+      : null,
+    t ? null : section(
       g ? `Grew since ${shortDate(g.since)}` : "Growth",
       grew.map((c) => row(`g:${c.path}`, baseName(c.path), c.before ? `· was ${bytes(c.before)}` : "· new", signed(c.after - c.before), (c.after - c.before) / gMax)),
-      g ? "Nothing grew by 100 MB or more." : "No earlier scan of this folder yet. The next scan will show what grew since this one.",
+      g ? `Nothing grew by ${o.min_change_mb} MB or more.` : "No earlier scan of this folder yet. The next scan will show what grew since this one.",
     ),
     section(
       "Older versions",
@@ -1266,7 +1296,7 @@ function renderOverTime() {
       "None found.",
     ),
     section(
-      `Unchanged for ${o.min_age_years}+ years`,
+      `Unchanged for ${years(o.min_age_years)}+ years`,
       o.cold.items.map((c) => row(`c:${c.path}`, baseName(c.path), `· since ${month(c.newest_mtime)}`, bytes(c.allocated), c.allocated / cMax)),
       "Nothing big.",
     ),
@@ -1310,6 +1340,7 @@ function renderOtDetail() {
   }
   const kind = key.slice(0, 1);
   const path = key.slice(2);
+  if (kind === "t") return renderTrendDetail(pane, o, path);
   const finder = (p) => h("button", { type: "button", class: "link", onclick: () => invoke("reveal", { path: p }).catch((e) => toast(String(e))) }, "Show in Finder");
   const onMap = (p) => h("button", { type: "button", class: "link", onclick: () => showPathOnMap(p) }, "Show on map");
   if (kind === "g") {
@@ -1385,7 +1416,7 @@ function renderOtDetail() {
     h(
       "header",
       { class: "sd-head" },
-      h("p", { class: "sd-level" }, `Unchanged for ${o.min_age_years}+ years`, h("span", { class: "sd-meta" }, c.is_dir ? `${c.files.toLocaleString()} files` : "File")),
+      h("p", { class: "sd-level" }, `Unchanged for ${years(o.min_age_years)}+ years`, h("span", { class: "sd-meta" }, c.is_dir ? `${c.files.toLocaleString()} files` : "File")),
       h("h1", {}, baseName(c.path)),
       h("p", { class: "sd-size" }, bytes(c.allocated)),
     ),
@@ -1404,6 +1435,317 @@ function renderOtDetail() {
 }
 
 listening.push(listen("overtime-done", () => refreshOverTime()));
+
+// ── Growth trend charts ────────────────────────────────────────────────────
+
+const NS = "http://www.w3.org/2000/svg";
+/** An SVG element: s("line", {x1: 0, …}, …children). */
+function s(tag, attrs = {}, ...children) {
+  const el = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v !== null && v !== undefined) el.setAttribute(k, v);
+  for (const c of children.flat(Infinity)) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return el;
+}
+
+/** "Nice" tick values covering [lo, hi], about `n` of them. */
+function ticks(lo, hi, n = 4) {
+  const span = hi - lo || Math.abs(hi) || 1;
+  const raw = span / n;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((x) => span / x <= n) ?? 10 * mag;
+  const out = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + step / 2; v += step) out.push(v);
+  return out;
+}
+
+/** A tiny line of `values` (shape only: scaled to its own range, or to a shared [lo, hi]). */
+function spark(values, lo = Math.min(...values), hi = Math.max(...values)) {
+  const W = 200, H = 30, pad = 2;
+  const y = (v) => (hi === lo ? H / 2 : H - pad - ((v - lo) / (hi - lo)) * (H - 2 * pad));
+  const x = (i) => (values.length < 2 ? W / 2 : (i / (values.length - 1)) * W);
+  const d = values.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  return s("svg", { class: "spark", viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", "aria-hidden": "true" }, lo < 0 && hi > 0 ? s("line", { class: "zero", x1: 0, x2: W, y1: y(0), y2: y(0) }) : null, s("path", { class: "line", d, "vector-effect": "non-scaling-stroke" }));
+}
+
+/** Change since the first scan, over time: a line and light area on a zero
+ *  baseline, recessive grid, the latest value labelled, a crosshair with a
+ *  tooltip, and the same numbers as a table. `sizes` per scan in `at`. */
+function trendChart(at, sizes, label) {
+  const change = sizes.map((v) => v - sizes[0]);
+  const W = 640, H = 220, L = 64, R = 76, T = 12, B = 26;
+  const lo = Math.min(0, ...change), hi = Math.max(0, ...change);
+  const ys = ticks(lo, hi);
+  const [y0, y1] = [Math.min(lo, ys[0]), Math.max(hi, ys[ys.length - 1])];
+  const x = (i) => L + (at.length < 2 ? 0 : ((at[i] - at[0]) / (at[at.length - 1] - at[0])) * (W - L - R));
+  const y = (v) => T + (1 - (v - y0) / (y1 - y0 || 1)) * (H - T - B);
+  const pts = change.map((v, i) => [x(i), y(v)]);
+  const line = pts.map(([px, py], i) => `${i ? "L" : "M"}${px.toFixed(1)},${py.toFixed(1)}`).join("");
+  const area = `${line}L${pts[pts.length - 1][0].toFixed(1)},${y(0).toFixed(1)}L${pts[0][0].toFixed(1)},${y(0).toFixed(1)}Z`;
+  const dayLabel = (t) => new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const xTicks = [0, Math.floor((at.length - 1) / 2), at.length - 1].filter((v, i, a) => a.indexOf(v) === i);
+  const last = pts.length - 1;
+  const hair = s("line", { class: "hair", y1: T, y2: H - B, visibility: "hidden" });
+  const dot = s("circle", { class: "end", r: 4, visibility: "hidden" });
+  const svg = s(
+    "svg",
+    { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${label}: ${signed(change[last])} from ${dayLabel(at[0])} to ${dayLabel(at[last])}` },
+    ys.map((v) => [s("line", { class: v === 0 ? "zero" : "grid", x1: L, x2: W - R, y1: y(v), y2: y(v) }), s("text", { class: "tick", x: L - 8, y: y(v) + 4, "text-anchor": "end" }, v === 0 ? "0" : signed(v))]),
+    lo === 0 || !ys.includes(0) ? s("line", { class: "zero", x1: L, x2: W - R, y1: y(0), y2: y(0) }) : null,
+    xTicks.map((i) => s("text", { class: "tick", x: x(i), y: H - 6, "text-anchor": i === 0 ? "start" : i === last ? "end" : "middle" }, dayLabel(at[i]))),
+    s("path", { class: "area", d: area }),
+    s("path", { class: "line", d: line }),
+    s("circle", { class: "end", cx: pts[last][0], cy: pts[last][1], r: 4 }),
+    s("text", { class: "end-label", x: pts[last][0] + 8, y: pts[last][1] + 4 }, signed(change[last])),
+    hair,
+    dot,
+  );
+  const tip = h("div", { class: "chart-tip", hidden: true });
+  const wrap = h("div", { class: "chart" }, svg, tip);
+  // The crosshair finds the nearest scan: readers aim at a date, not a 2px line.
+  const hit = s("rect", { class: "hit", x: L, y: T, width: W - L - R, height: H - T - B });
+  const move = (e) => {
+    const box = svg.getBoundingClientRect();
+    const px = ((e.clientX - box.left) / box.width) * W;
+    let i = 0;
+    pts.forEach(([qx], j) => {
+      if (Math.abs(qx - px) < Math.abs(pts[i][0] - px)) i = j;
+    });
+    for (const [el, a] of [[hair, { x1: pts[i][0], x2: pts[i][0] }], [dot, { cx: pts[i][0], cy: pts[i][1] }]]) {
+      for (const [k, v] of Object.entries(a)) el.setAttribute(k, v);
+      el.setAttribute("visibility", "visible");
+    }
+    fill(tip, h("span", { class: "d" }, new Date(at[i] * 1000).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })), h("span", { class: "k" }), `${signed(change[i])} · ${bytes(sizes[i])}`);
+    tip.hidden = false;
+    tip.style.left = `${(pts[i][0] / W) * 100}%`;
+    tip.style.top = `${Math.max(0, (pts[i][1] / H) * box.height - 52)}px`;
+  };
+  hit.addEventListener("mousemove", move);
+  hit.addEventListener("mouseleave", () => {
+    tip.hidden = true;
+    hair.setAttribute("visibility", "hidden");
+    dot.setAttribute("visibility", "hidden");
+  });
+  svg.append(hit);
+  const table = h(
+    "details",
+    { class: "chart-table" },
+    h("summary", {}, "Show as table"),
+    h("table", {}, h("tr", {}, h("th", {}, "Scan"), h("th", {}, "Size"), h("th", {}, "Change")), at.map((t, i) => h("tr", {}, h("td", {}, new Date(t * 1000).toLocaleString()), h("td", {}, bytes(sizes[i])), h("td", {}, signed(change[i]))))),
+  );
+  return [wrap, table];
+}
+
+function renderTrendDetail(pane, o, path) {
+  const t = o.trend;
+  if (!t) return fill(pane, null);
+  const first = (a) => new Date(a * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const span = `${first(t.at[0])} – ${first(t.at[t.at.length - 1])}`;
+  if (!path) {
+    // The whole folder, then its biggest growers on one shared scale, so
+    // their heights compare.
+    const root = state.summary?.root ?? "/";
+    const changes = t.series.map((x) => x.sizes.map((v) => v - x.sizes[0]));
+    const lo = Math.min(0, ...changes.flat()), hi = Math.max(0, ...changes.flat());
+    fill(
+      pane,
+      h(
+        "header",
+        { class: "sd-head" },
+        h("p", { class: "sd-level" }, "Growth", h("span", { class: "sd-meta" }, `${t.at.length} daily scans · ${span}`)),
+        h("h1", {}, root === "/" ? "The whole disk" : baseName(root)),
+        h("p", { class: "sd-size" }, `${signed(t.total[t.total.length - 1] - t.total[0])} · now ${bytes(t.total[t.total.length - 1])}`),
+      ),
+      trendChart(t.at, t.total, "Total"),
+      t.series.length
+        ? h(
+            "section",
+            { class: "sd-block" },
+            h("h2", {}, "Biggest growers"),
+            h("p", { class: "dp-explain" }, "Each on the same scale, so heights compare. Click one for its own chart."),
+            h(
+              "div",
+              { class: "multiples" },
+              t.series.map((x, i) =>
+                h(
+                  "button",
+                  { type: "button", class: "multiple", title: x.path, onclick: () => showOt(`t:${x.path}`) },
+                  h("span", { class: "m-name" }, h("span", {}, baseName(x.path)), h("span", { class: "m-delta" }, signed(x.sizes[x.sizes.length - 1] - x.sizes[0]))),
+                  spark(changes[i], lo, hi),
+                ),
+              ),
+            ),
+          )
+        : h("p", { class: "dp-explain" }, "Nothing grew by enough to list over this period."),
+    );
+    return;
+  }
+  const x = t.series.find((z) => z.path === path);
+  if (!x) return fill(pane, null);
+  fill(
+    pane,
+    h(
+      "header",
+      { class: "sd-head" },
+      h("p", { class: "sd-level" }, "Growth", h("span", { class: "sd-meta" }, `${x.sizes.length} daily scans · ${span}`)),
+      h("h1", {}, baseName(x.path)),
+      h("p", { class: "sd-size" }, `${signed(x.sizes[x.sizes.length - 1] - x.sizes[0])} · ${bytes(x.sizes[0])} → ${bytes(x.sizes[x.sizes.length - 1])}`),
+    ),
+    h("p", { class: "dp-path" }, x.path),
+    trendChart(t.at, x.sizes, baseName(x.path)),
+    h(
+      "div",
+      { class: "dp-controls" },
+      h("button", { type: "button", class: "link", onclick: () => showPathOnMap(x.path) }, "Show on map"),
+      h("button", { type: "button", class: "link", onclick: () => invoke("reveal", { path: x.path }).catch((e) => toast(String(e))) }, "Show in Finder"),
+    ),
+  );
+}
+
+// ── Settings window ────────────────────────────────────────────────────────
+
+async function openSettings() {
+  try {
+    renderSettings(await invoke("settings_get"));
+  } catch (e) {
+    toast(String(e));
+    return;
+  }
+  if (!$("settings").open) $("settings").showModal();
+}
+$("open-settings").addEventListener("click", openSettings);
+$("settings-done").addEventListener("click", () => $("settings").close());
+
+/** Save a change: the whole settings object, with `edit` applied. */
+async function changeSetting(view, edit) {
+  const next = structuredClone(view.settings);
+  edit(next);
+  try {
+    renderSettings(await invoke("settings_set", { settings: next }));
+  } catch (e) {
+    toast(String(e));
+    renderSettings(view);
+  }
+}
+
+function renderSettings(v) {
+  const s = v.settings;
+  const row = (label, control, help, extra = null, disabled = false) =>
+    h("div", { class: "st-row", "aria-disabled": disabled ? "true" : null }, h("label", { class: "st-label" }, label), control, help ? h("p", { class: "st-help" }, help) : null, extra);
+  const toggle = (on, onchange, disabled = false) =>
+    h("input", { type: "checkbox", role: "switch", checked: on ? true : null, disabled: disabled ? true : null, onchange: (e) => onchange(e.target.checked) });
+  const choose = (value, options, onchange) =>
+    h(
+      "select",
+      { onchange: (e) => onchange(options[e.target.selectedIndex][1]) },
+      options.map(([label, val]) => h("option", { selected: JSON.stringify(val) === JSON.stringify(value) ? true : null }, label)),
+    );
+  const steps = (value, list, unit) => {
+    const all = list.includes(value) ? list : [...list, value].sort((a, b) => a - b);
+    return all.map((n) => [`${n} ${unit}`, n]);
+  };
+  const group = (title, ...rows) => h("section", { class: "st-group" }, h("h3", {}, title), rows);
+  const sched = v.schedule;
+  const last = sched.last;
+  const snapshotsOn = async (on) => {
+    try {
+      renderSettings(await invoke(on ? "snapshots_on" : "snapshots_off"));
+      toast(on ? "Daily snapshots are on." : "Daily snapshots are off. Saved scans are kept.");
+    } catch (e) {
+      toast(String(e));
+      renderSettings(await invoke("settings_get"));
+    }
+  };
+  fill(
+    $("settings-body"),
+    v.problem ? h("p", { class: "st-problem" }, v.problem) : null,
+    group(
+      "Daily snapshots",
+      row(
+        "Take a snapshot every day",
+        toggle(sched.installed, snapshotsOn, !!sched.unsupported),
+        "A scan a day, kept so Over time can show growth as a trend. The system runs it in the background (launchd on macOS, systemd on Linux), even when diskwise is closed.",
+        h(
+          "div",
+          { class: "st-status" },
+          sched.installed ? h("span", {}, `Runs ${sched.program ?? "?"}`) : null,
+          last ? h("span", {}, `Last run ${new Date(last.at * 1000).toLocaleString()}: ${last.message}`) : sched.installed ? h("span", {}, "Not run yet.") : null,
+          sched.installed
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  class: "link",
+                  onclick: async () => {
+                    try {
+                      await invoke("snapshots_run");
+                      toast("Started in the background. Open Settings again in a minute to see how it went.");
+                    } catch (e) {
+                      toast(String(e));
+                    }
+                  },
+                },
+                "Run now",
+              )
+            : null,
+        ),
+        sched.program_missing ? h("p", { class: "st-note" }, "The program it runs isn't there any more: turn snapshots off and on again.") : null,
+      ),
+      sched.installed && v.os === "macos" && last?.full_disk_access !== true
+        ? h(
+            "p",
+            { class: "st-note" },
+            last?.full_disk_access === false
+              ? `The last run had no Full Disk Access, so some folders were left out. Add ${sched.program} in System Settings → Privacy & Security → Full Disk Access, then Run now.`
+              : `It needs Full Disk Access of its own: add ${sched.program} in System Settings → Privacy & Security → Full Disk Access, then Run now to check.`,
+          )
+        : null,
+      row(
+        "Time",
+        h("input", { type: "time", value: s.snapshots.time, onchange: (e) => e.target.value && changeSetting(v, (n) => (n.snapshots.time = e.target.value)) }),
+        "If the computer is asleep then, it runs as soon as it wakes.",
+      ),
+      row(
+        "Folders",
+        choose(s.snapshots.folders, v.folder_choices, (f) => changeSetting(v, (n) => (n.snapshots.folders = f))),
+        "Growth compares scans of the same folder: pick what you look at in diskwise.",
+      ),
+      row("Skip on battery", toggle(s.snapshots.skip_on_battery, (on) => changeSetting(v, (n) => (n.snapshots.skip_on_battery = on))), "The next day's run catches up."),
+      row("Keep", choose(s.snapshots.keep_days, steps(s.snapshots.keep_days, [14, 30, 60, 90, 180, 365], "days"), (d) => changeSetting(v, (n) => (n.snapshots.keep_days = d))), "One scan a day per folder, under a megabyte each for a home folder."),
+    ),
+    group(
+      "Checks",
+      row("Duplicates", toggle(s.checks.duplicates, (on) => changeSetting(v, (n) => (n.checks.duplicates = on))), "Copies of the same folders and files, checked after each scan."),
+      row("Older versions", toggle(s.checks.versions, (on) => changeSetting(v, (n) => (n.checks.versions = on))), "Files named as versions of one another (Foo-3.1.dmg, Foo-3.4.dmg)."),
+      row("Unchanged for years", toggle(s.checks.cold, (on) => changeSetting(v, (n) => (n.checks.cold = on))), "Big folders and files nothing has changed in for a long time."),
+      row("Growth", toggle(s.checks.growth, (on) => changeSetting(v, (n) => (n.checks.growth = on))), "What grew since an earlier scan."),
+    ),
+    group(
+      "Over time",
+      row("Unchanged for at least", choose(s.cold.years, steps(s.cold.years, [1, 2, 3, 5, 10], "years"), (y) => changeSetting(v, (n) => (n.cold.years = y)))),
+      row("Smallest unchanged item", choose(s.cold.min_size_mb, steps(s.cold.min_size_mb, [10, 50, 100, 250, 500, 1000], "MB"), (m) => changeSetting(v, (n) => (n.cold.min_size_mb = m)))),
+      row("Smallest change listed", choose(s.growth.min_change_mb, steps(s.growth.min_change_mb, [10, 50, 100, 250, 500, 1000], "MB"), (m) => changeSetting(v, (n) => (n.growth.min_change_mb = m)))),
+      row("Trend covers", choose(s.growth.trend_days, steps(s.growth.trend_days, [7, 14, 30, 90, 180, 365], "days"), (d) => changeSetting(v, (n) => (n.growth.trend_days = d)))),
+    ),
+    group(
+      "Local model",
+      row(
+        "Explain folders no rule recognises",
+        toggle(false, () => {}, true),
+        "A small model on this computer, never in the cloud. Optional and off by default, since a model of a couple of GB in a space-saving app needs a good reason. Coming in the next version.",
+        null,
+        true,
+      ),
+    ),
+    group(
+      "Remembered choices",
+      row(
+        `${v.remembered} remembered ${v.remembered === 1 ? "choice" : "choices"}`,
+        h("button", { type: "button", class: "btn", onclick: showRemembered }, "Review…"),
+        "Duplicates kept as they are, preferred folders, older versions kept, folders that belong here.",
+      ),
+    ),
+  );
+}
 
 // ── Dialogs ────────────────────────────────────────────────────────────────
 
@@ -1446,7 +1788,13 @@ function showPlan(plan) {
 // ── Keyboard ───────────────────────────────────────────────────────────────
 
 document.addEventListener("keydown", (e) => {
-  if ($("dialog").open || !$("scanning").hidden) return;
+  // ⌘, opens Settings, as everywhere on macOS.
+  if (e.metaKey && e.key === ",") {
+    e.preventDefault();
+    if ($("scanning").hidden) openSettings();
+    return;
+  }
+  if ($("dialog").open || $("settings").open || !$("scanning").hidden) return;
   // ⌘1 / ⌘2 / ⌘3 switch sections.
   if (e.metaKey && ["1", "2", "3"].includes(e.key)) {
     e.preventDefault();

@@ -28,6 +28,9 @@
         <div class="disk-text"><strong id="disk-pct"></strong> <span id="disk-free"></span></div>
       </div>
       <button class="quiet" id="rescan" type="button" hidden>Scan again</button>
+      <button class="quiet icon" id="open-settings" type="button" aria-label="Settings (⌘,)" title="Settings (⌘,)">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 6.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4Zm7.2 4.3-1.6-.4a5.8 5.8 0 0 1-.6 1.4l.9 1.4-1.6 1.6-1.4-.9c-.4.3-.9.5-1.4.6l-.4 1.6H8.9l-.4-1.6a5.8 5.8 0 0 1-1.4-.6l-1.4.9-1.6-1.6.9-1.4a5.8 5.8 0 0 1-.6-1.4l-1.6-.4V8.9l1.6-.4c.1-.5.3-1 .6-1.4l-.9-1.4 1.6-1.6 1.4.9c.4-.3.9-.5 1.4-.6l.4-1.6h2.2l.4 1.6c.5.1 1 .3 1.4.6l1.4-.9 1.6 1.6-.9 1.4c.3.4.5.9.6 1.4l1.6.4v2.2Z"/></svg>
+      </button>
     </header>
 
     <!-- Suggestions: what to do. A list on the left, the whole suggestion on the right. -->
@@ -101,6 +104,15 @@
 
     <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+    <!-- Settings (⌘,): a window over the app, saved as you change things. -->
+    <dialog id="settings" class="settings" aria-labelledby="settings-title">
+      <header class="st-head">
+        <h2 id="settings-title">Settings</h2>
+        <button type="button" class="btn" id="settings-done">Done</button>
+      </header>
+      <div id="settings-body"></div>
+    </dialog>
 
     <dialog id="dialog">
       <form method="dialog">

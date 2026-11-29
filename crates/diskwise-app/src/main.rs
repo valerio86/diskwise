@@ -19,6 +19,7 @@ use diskwise_core::{DEFAULT_ROOT, RuleSet, ScanOptions, Snapshot};
 use serde::Serialize;
 use session::dupes::{DupePlan, DupesView, KeeperResult};
 use session::overtime::OverTimeView;
+use session::settings::SettingsView;
 use session::{Plan, Session, Summary, TrashResult, View};
 use tauri::{AppHandle, Emitter, State};
 
@@ -127,18 +128,17 @@ struct DupeProgressEvent {
 /// Work out the Over time section again, outside the session lock (it stats
 /// files and reads a saved scan), then tell the UI.
 fn refresh_overtime(app: &AppHandle, state: &Arc<AppState>) {
-    let Some((snap, prefs)) = lock(&state.session).as_ref().map(|s| s.overtime_job()) else {
+    let Some(job) = lock(&state.session).as_ref().map(|s| s.overtime_job()) else {
         return;
     };
-    let ot = session::overtime::compute(&snap, &prefs);
-    if let Some(s) = lock(&state.session).as_mut()
-        // A rescan may have replaced the session meanwhile.
-        && s.snap.scanned_at == snap.scanned_at
-        && s.snap.root == snap.root
-    {
-        s.set_overtime(ot);
+    let ot = session::overtime::compute(&job.0, &job.1, &job.2);
+    // Dropped if a rescan or a new choice came meanwhile: its own refresh follows.
+    let kept = lock(&state.session)
+        .as_mut()
+        .is_some_and(|s| s.set_overtime(&job, ot));
+    if kept {
+        let _ = app.emit("overtime-done", ());
     }
-    let _ = app.emit("overtime-done", ());
 }
 
 /// Look for duplicates in the background on a copy of the scan. Progress
@@ -375,6 +375,56 @@ async fn overtime_keep(
 }
 
 #[tauri::command]
+async fn settings_get(state: State<'_, Arc<AppState>>) -> Result<SettingsView, String> {
+    with_session(&state, |s| s.settings_view())
+}
+
+/// Save the settings, then check again whatever they change.
+#[tauri::command]
+async fn settings_set(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    settings: diskwise_core::settings::Settings,
+) -> Result<SettingsView, String> {
+    let changed = with_session(&state, |s| s.set_settings(settings))??;
+    if changed.time && diskwise_core::schedule::status().installed {
+        // Move the installed job to the new time.
+        let time = with_session(&state, |s| s.settings.snapshots.time.clone())?;
+        install_snapshots(&time)?;
+    }
+    if changed.duplicates {
+        check_dupes(&app, &state);
+    } else if changed.over_time {
+        refresh_overtime(&app, &state);
+    }
+    with_session(&state, |s| s.settings_view())
+}
+
+/// The daily job runs this app with `--snapshot`.
+fn install_snapshots(time: &str) -> Result<(), String> {
+    let program = std::env::current_exe().map_err(|e| format!("Couldn't find this app: {e}"))?;
+    diskwise_core::schedule::install(&program, &["--snapshot"], time)
+}
+
+#[tauri::command]
+async fn snapshots_on(state: State<'_, Arc<AppState>>) -> Result<SettingsView, String> {
+    let time = with_session(&state, |s| s.settings.snapshots.time.clone())?;
+    install_snapshots(&time)?;
+    with_session(&state, |s| s.settings_view())
+}
+
+#[tauri::command]
+async fn snapshots_off(state: State<'_, Arc<AppState>>) -> Result<SettingsView, String> {
+    diskwise_core::schedule::uninstall()?;
+    with_session(&state, |s| s.settings_view())
+}
+
+#[tauri::command]
+async fn snapshots_run() -> Result<(), String> {
+    diskwise_core::schedule::run_now()
+}
+
+#[tauri::command]
 async fn dupe_plan(state: State<'_, Arc<AppState>>, id: String) -> Result<DupePlan, String> {
     with_session(&state, |s| s.dupe_plan(&id))
 }
@@ -432,6 +482,12 @@ fn parse_args() -> Source {
 }
 
 fn main() {
+    // The daily snapshot job runs the app headless: scan, keep, exit.
+    if std::env::args().nth(1).as_deref() == Some("--snapshot") {
+        let settings = diskwise_core::settings::Settings::current();
+        let run = diskwise_core::schedule::run_snapshots(&settings, now(), true);
+        std::process::exit(if run.ok { 0 } else { 1 });
+    }
     let state = Arc::new(AppState {
         source: parse_args(),
         session: Mutex::new(None),
@@ -458,6 +514,11 @@ fn main() {
             dupe_plan,
             overtime,
             overtime_keep,
+            settings_get,
+            settings_set,
+            snapshots_on,
+            snapshots_off,
+            snapshots_run,
             dupe_apply
         ])
         .run(tauri::generate_context!())

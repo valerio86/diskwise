@@ -11,6 +11,8 @@ pub mod platform;
 pub mod provenance;
 pub mod rules;
 pub mod scan;
+pub mod schedule;
+pub mod settings;
 pub mod suggest;
 pub mod system;
 pub mod versions;

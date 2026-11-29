@@ -9,29 +9,59 @@ use serde::{Deserialize, Serialize};
 
 use crate::dupes::Prefs;
 use crate::model::Snapshot;
+use crate::settings::{Checks, Settings};
 use crate::{cold, history, human_bytes, versions};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OverTime {
     /// None when there's no earlier scan of this folder made the same way.
     pub growth: Option<history::Growth>,
+    /// Size over time, when there are scans from at least two earlier days.
+    pub trend: Option<history::Trend>,
     pub versions: versions::Report,
     pub cold: cold::Report,
     /// Ages for cold data count from this (the scan time).
     pub min_age_days: u32,
+    /// Which parts are on (Settings): an off part is empty, and says so.
+    pub checks: Checks,
 }
 
-/// Run all three over `snap` (a live scan of this machine). `history_dir`:
-/// where earlier scans are kept (None: no growth).
-pub fn check(snap: &Snapshot, prefs: &Prefs, history_dir: Option<&Path>) -> OverTime {
-    let opts = cold::Options::default();
+/// Run all three over `snap` (a live scan of this machine), as `settings`
+/// say. `history_dir`: where earlier scans are kept (None: no growth).
+pub fn check(
+    snap: &Snapshot,
+    prefs: &Prefs,
+    settings: &Settings,
+    history_dir: Option<&Path>,
+) -> OverTime {
+    let opts = settings.cold_options();
+    let on = &settings.checks;
     OverTime {
         growth: history_dir
+            .filter(|_| on.growth)
             .and_then(|d| history::baseline(d, snap))
-            .map(|old| history::compare(&old, snap, history::DEFAULT_MIN_CHANGE)),
-        versions: versions::find(snap, prefs),
-        cold: cold::find(snap, snap.scanned_at, opts, prefs),
+            .map(|old| history::compare(&old, snap, settings.min_change())),
+        trend: history_dir.filter(|_| on.growth).and_then(|d| {
+            history::trend(
+                d,
+                snap,
+                settings.growth.trend_days,
+                10,
+                settings.min_change(),
+            )
+        }),
+        versions: if on.versions {
+            versions::find(snap, prefs)
+        } else {
+            Default::default()
+        },
+        cold: if on.cold {
+            cold::find(snap, snap.scanned_at, opts, prefs)
+        } else {
+            Default::default()
+        },
         min_age_days: opts.min_age_days,
+        checks: on.clone(),
     }
 }
 
@@ -67,10 +97,10 @@ pub fn short_date(at: i64, now: i64) -> String {
 }
 
 /// One line for the Suggestions totals.
-pub fn growth_line(g: &history::Growth) -> String {
+pub fn growth_line(g: &history::Growth, min_change: u64) -> String {
     let since = short_date(g.since, g.now);
     let net = g.after as i64 - g.before as i64;
-    if net.unsigned_abs() < history::DEFAULT_MIN_CHANGE && g.grew.is_empty() {
+    if net.unsigned_abs() < min_change && g.grew.is_empty() {
         return format!("About the same size as on {since}.");
     }
     let mut line = if net < 0 {
@@ -88,6 +118,37 @@ pub fn growth_line(g: &history::Growth) -> String {
     }
     line.push('.');
     line
+}
+
+/// The growth line when there are days of history: the change over the
+/// period and its biggest grower.
+pub fn trend_line(t: &history::Trend) -> Option<String> {
+    let (first, last) = (*t.total.first()?, *t.total.last()?);
+    let days = ((t.at.last()? - t.at.first()?) + 43_200) / 86_400;
+    let net = last as i64 - first as i64;
+    let mut line = if net < 0 {
+        format!("{} freed over {days} days", human_bytes(net.unsigned_abs()))
+    } else {
+        format!("{} over {days} days", signed(net))
+    };
+    if let Some(s) = t.series.first() {
+        line.push_str(&if net < 0 {
+            format!(", though {} grew ({})", tilde(&s.path), signed(s.delta()))
+        } else {
+            format!(", most of it in {} ({})", tilde(&s.path), signed(s.delta()))
+        });
+    }
+    line.push('.');
+    Some(line)
+}
+
+/// The Suggestions line about growth: the trend if there's one, else the
+/// change since the earlier scan.
+pub fn growth_summary(ot: &OverTime, min_change: u64) -> Option<String> {
+    ot.trend
+        .as_ref()
+        .and_then(trend_line)
+        .or_else(|| ot.growth.as_ref().map(|g| growth_line(g, min_change)))
 }
 
 pub fn versions_line(r: &versions::Report) -> Option<String> {
@@ -152,7 +213,7 @@ mod tests {
             }],
             shrank: vec![],
         };
-        let l = growth_line(&g);
+        let l = growth_line(&g, 100_000_000);
         assert!(l.starts_with("+3.2 GB since "), "{l}");
         assert!(
             l.ends_with("most of the growth in /srv/Photos/2026 (+3.0 GB)."),
@@ -163,7 +224,7 @@ mod tests {
             grew: vec![],
             ..g.clone()
         };
-        assert!(growth_line(&same).starts_with("About the same size as on "));
+        assert!(growth_line(&same, 100_000_000).starts_with("About the same size as on "));
         // Smaller overall, though something grew: never "most of the growth".
         let freed = history::Growth {
             after: 400_000_000,
@@ -173,12 +234,24 @@ mod tests {
             grew: g_grew(),
             ..freed
         };
-        let l = growth_line(&freed);
+        let l = growth_line(&freed, 100_000_000);
         assert!(l.starts_with("600.0 MB freed since "), "{l}");
         assert!(
             l.contains(", though /srv/Photos/2026 grew (+3.0 GB)."),
             "{l}"
         );
         assert_eq!(signed(-1_500_000_000), "-1.5 GB");
+        let t = history::Trend {
+            at: vec![0, 86_400, 20 * 86_400],
+            total: vec![1_000_000_000, 2_000_000_000, 8_600_000_000],
+            series: vec![history::Series {
+                path: "/srv/b".into(),
+                sizes: vec![0, 1, 2_600_000_000],
+            }],
+        };
+        assert_eq!(
+            trend_line(&t).unwrap(),
+            "+7.6 GB over 20 days, most of it in /srv/b (+2.6 GB)."
+        );
     }
 }

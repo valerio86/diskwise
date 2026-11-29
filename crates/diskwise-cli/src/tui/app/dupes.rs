@@ -52,6 +52,12 @@ impl App {
         // Whatever changed the duplicates (a scan, a Trash move, a choice
         // forgotten) changes what's over time too; that part is quick.
         self.refresh_overtime();
+        if !self.settings.checks.duplicates {
+            self.dupe_groups.clear();
+            self.dupe_state =
+                DupeState::Unavailable("Duplicates are turned off in Settings (5).".into());
+            return;
+        }
         if !self.live {
             self.dupe_state = DupeState::Unavailable(
                 "Duplicates are checked on a fresh scan only: press r to scan again.".into(),

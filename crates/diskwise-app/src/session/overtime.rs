@@ -15,7 +15,10 @@ pub struct OverTimeView {
     pub growth_line: Option<String>,
     pub versions_line: Option<String>,
     pub cold_line: Option<String>,
-    pub min_age_years: u32,
+    /// Years for "unchanged for", as a number (1.5, 2…).
+    pub min_age_years: f64,
+    /// Changes smaller than this (MB) aren't listed.
+    pub min_change_mb: u64,
     /// How many choices are remembered (listed by `dupe_remembered`).
     pub remembered: usize,
     pub notice: Option<String>,
@@ -24,19 +27,31 @@ pub struct OverTimeView {
 impl Session {
     /// What working the section out needs, to do it without holding the
     /// session (it stats files and reads a saved scan).
-    pub fn overtime_job(&self) -> (diskwise_core::Snapshot, diskwise_core::dupes::Prefs) {
-        (self.snap.clone(), self.prefs.clone())
+    pub fn overtime_job(&self) -> OverTimeJob {
+        (self.snap.clone(), self.prefs.clone(), self.settings.clone())
     }
 
-    pub fn set_overtime(&mut self, ot: OverTime) {
-        self.ot = Some(ot);
+    /// Keep a result worked out from `job`, unless the scan, the remembered
+    /// choices or the settings changed meanwhile (a newer refresh is coming:
+    /// an older one must not undo a choice just made).
+    pub fn set_overtime(&mut self, job: &OverTimeJob, ot: OverTime) -> bool {
+        let (snap, prefs, settings) = job;
+        let current = snap.scanned_at == self.snap.scanned_at
+            && snap.root == self.snap.root
+            && *prefs == self.prefs
+            && *settings == self.settings;
+        if current {
+            self.ot = Some(ot);
+        }
+        current
     }
 
     /// Work the section out again right here (tests, and a view asked for
     /// before the first check).
     pub fn refresh_overtime(&mut self) {
-        let (snap, prefs) = self.overtime_job();
-        self.set_overtime(compute(&snap, &prefs));
+        let job = self.overtime_job();
+        let ot = compute(&job.0, &job.1, &job.2);
+        self.set_overtime(&job, ot);
     }
 
     pub fn overtime_view(&mut self) -> OverTimeView {
@@ -45,10 +60,11 @@ impl Session {
         }
         let ot = self.ot.clone().unwrap_or_default();
         OverTimeView {
-            growth_line: ot.growth.as_ref().map(overtime::growth_line),
+            growth_line: overtime::growth_summary(&ot, self.settings.min_change()),
             versions_line: overtime::versions_line(&ot.versions),
             cold_line: overtime::cold_line(&ot.cold, ot.min_age_days),
-            min_age_years: ot.min_age_days / 365,
+            min_age_years: self.settings.cold.years,
+            min_change_mb: self.settings.growth.min_change_mb,
             remembered: self.prefs.remembered().len(),
             notice: self.prefs_problem.clone(),
             ot,
@@ -92,9 +108,20 @@ impl Session {
     }
 }
 
-/// The section for a scan and the saved choices.
-pub fn compute(snap: &diskwise_core::Snapshot, prefs: &diskwise_core::dupes::Prefs) -> OverTime {
-    overtime::check(snap, prefs, history_location().as_deref())
+/// What working the section out needs (a copy, so the session isn't held).
+pub type OverTimeJob = (
+    diskwise_core::Snapshot,
+    diskwise_core::dupes::Prefs,
+    diskwise_core::settings::Settings,
+);
+
+/// The section for a scan, the saved choices and the settings.
+pub fn compute(
+    snap: &diskwise_core::Snapshot,
+    prefs: &diskwise_core::dupes::Prefs,
+    settings: &diskwise_core::settings::Settings,
+) -> OverTime {
+    overtime::check(snap, prefs, settings, history_location().as_deref())
 }
 
 /// Where earlier scans are kept (none in tests, so they never touch the real

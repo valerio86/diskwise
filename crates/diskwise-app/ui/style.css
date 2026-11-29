@@ -11,6 +11,8 @@
   --text: #ececf3;
   --text-2: #a3a4b5;
   --accent: #b1b9f9;
+  /* Chart marks: validated (dataviz validate_palette.js) against --bg and --panel. */
+  --series: #8d8ff7;
   --on-accent: #16182f;
   --track: #4e5270;
   /* Safety colours: validated as a set (CVD + normal vision, all pairs) on this surface. */
@@ -39,6 +41,7 @@
     --text: #1d1e28;
     --text-2: #5c5e72;
     --accent: #5b62c9;
+    --series: #5b62c9;
     --on-accent: #ffffff;
     --track: #d6d8ea;
     --safe: #257de0;
@@ -410,6 +413,36 @@ button { font: inherit; color: inherit; }
 .ot-versions .v-size { text-align: right; }
 .ot-versions .dp-controls { grid-column: 4; }
 
+/* Growth trend: change since the first scan, one series per chart. */
+.chart { position: relative; margin: 14px 0 6px; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .zero { stroke: var(--text-2); stroke-width: 1; }
+.chart .tick { fill: var(--text-2); font-size: 11px; }
+.chart .line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .area { fill: var(--series); opacity: 0.14; }
+.chart .end { fill: var(--series); stroke: var(--bg); stroke-width: 2; }
+.chart .end-label { fill: var(--text); font-size: 12px; font-weight: 600; }
+.chart .hair { stroke: var(--text-2); stroke-width: 1; }
+.chart .hit { fill: transparent; cursor: crosshair; }
+.chart-tip { position: absolute; top: 0; pointer-events: none; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 12px; white-space: nowrap; transform: translateX(-50%); }
+.chart-tip .k { display: inline-block; width: 12px; height: 2px; background: var(--series); vertical-align: middle; margin-right: 6px; }
+.chart-tip .d { color: var(--text-2); display: block; }
+.chart-table { margin: 4px 0 18px; font-size: 12px; color: var(--text-2); }
+.chart-table table { border-collapse: collapse; margin-top: 6px; }
+.chart-table td, .chart-table th { padding: 2px 14px 2px 0; text-align: right; }
+.chart-table th:first-child, .chart-table td:first-child { text-align: left; }
+.multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px 18px; margin: 8px 0 16px; }
+.multiple { background: none; border: 0; text-align: left; padding: 6px 8px; border-radius: 8px; cursor: pointer; color: var(--text); }
+.multiple:hover { background: var(--panel-2); }
+.multiple .m-name { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.multiple .m-name span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.multiple .m-delta { color: var(--text-2); white-space: nowrap; }
+.multiple svg, .sg-row svg.spark { display: block; width: 100%; height: 30px; }
+.sg-row svg.spark { grid-column: 1 / -1; height: 18px; }
+.spark .line { fill: none; stroke: var(--series); stroke-width: 1.5; stroke-linejoin: round; }
+.spark .zero { stroke: var(--line); stroke-width: 1; }
+
 /* ── Duplicates section ─────────────────────────────────────────────────── */
 
 .tab-count { font-weight: 400; opacity: 0.75; margin-left: 2px; }
@@ -549,6 +582,29 @@ dialog {
   width: min(560px, 90vw);
 }
 dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+
+/* ── Settings window ────────────────────────────────────────────────────── */
+
+.quiet.icon { padding: 5px 7px; display: inline-flex; margin-left: 8px; }
+.quiet.icon svg { width: 18px; height: 18px; fill: var(--text-2); }
+dialog.settings { width: min(680px, 92vw); max-height: 86vh; padding: 0; overflow: hidden; }
+dialog.settings[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.st-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 22px; border-bottom: 1px solid var(--line); }
+.st-head h2 { margin: 0; }
+#settings-body { overflow: auto; padding: 4px 22px 22px; }
+.st-group h3 { font-size: 12px; font-weight: 600; color: var(--text-2); margin: 18px 0 6px; }
+.st-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; padding: 9px 0; border-bottom: 1px solid var(--line); align-items: center; }
+.st-row:last-child { border-bottom: 0; }
+.st-label { font-weight: 550; }
+.st-help { grid-column: 1 / -1; color: var(--text-2); font-size: 12px; margin: 0; max-width: 60ch; }
+.st-row select, .st-row input[type="time"] {
+  font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px;
+}
+.st-row input[type="checkbox"] { width: 34px; height: 20px; accent-color: var(--accent); }
+.st-row[aria-disabled="true"] .st-label { color: var(--text-2); }
+.st-status { grid-column: 1 / -1; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; font-size: 12px; color: var(--text-2); }
+.st-note { grid-column: 1 / -1; margin: 0; font-size: 12px; color: color-mix(in oklab, var(--caution) 72%, var(--text)); }
+.st-problem { color: var(--caution); margin: 12px 0 0; }
 dialog h2 { margin: 0 0 10px; font-size: 16px; }
 dialog .targets { list-style: none; padding: 0; margin: 0 0 10px; max-height: 220px; overflow: auto; }
 dialog .targets li { display: flex; gap: 12px; padding: 3px 0; }

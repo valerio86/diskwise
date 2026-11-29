@@ -25,6 +25,11 @@
     },
     dupes: () => F.dupes,
     overtime: () => F.overtime,
+    settings_get: () => F.settings,
+    settings_set: ({ settings }) => ((F.settings.settings = settings), F.settings),
+    snapshots_on: () => ((F.settings.schedule = { installed: true, time: F.settings.settings.snapshots.time, program: "/Applications/diskwise.app/Contents/MacOS/diskwise-app", last: null }), F.settings),
+    snapshots_off: () => ((F.settings.schedule = { installed: false }), F.settings),
+    snapshots_run: () => null,
     overtime_keep: () => null,
     dupe_set_action: ({ id, path, action }) => {
       const c = F.dupes.groups.find((g) => g.id === id).copies.find((x) => x.path === path);
@@ -107,6 +112,12 @@
         F.dupes.remembered = 2;
         renderDupes();
         showRemembered();
+      }
+      if (q.get("settings")) {
+        if (q.get("settings") === "on") await invoke("snapshots_on");
+        if (q.get("settings") === "nofda")
+          F.settings.schedule = { installed: true, time: "12:30", program: "/Applications/diskwise.app/Contents/MacOS/diskwise-app", last: { at: 1795950000, ok: true, message: "Saved, but without Full Disk Access some folders were left out.", folders: [], full_disk_access: false } };
+        await openSettings();
       }
       if (q.get("ot")) {
         await refreshOverTime();
