@@ -29,11 +29,11 @@ there: `diskwise_core::access` (`granted()` reuses
 [--open]` (terminal, daily job, app); install.sh asks via /dev/tty to open
 it (skips cleanly without a terminal); the desktop app's first-launch dialog
 (app.js `checkAccess`/`showAccessDialog`, polls every 3 s, "Not now" stored
-in localStorage, the "couldn't be read" line links to it). **Unverified:**
-whether the link lands on the Full Disk Access subsection or just Privacy &
-Security (scripting only reports the pane; ask the user to look), whether
-FDA granted while the app runs is seen without relaunch (the dialog says to
-reopen if not), and the interactive installer prompt (no pty here). Its
+in localStorage, the "couldn't be read" line links to it). **Confirmed by the user (2026-11-29):** the link lands on the Full Disk
+Access list itself, and the installer's question works in a real terminal.
+**Still unverified:** whether access granted while the app is running is
+seen without a relaunch (the dialog says to reopen if not); testable only
+from a released app, since one run from the repo inherits Terminal's access. Its
 review (13th) is fixed: the dialog never takes over another open dialog,
 the installer reveals `$apps/diskwise.app`, skips the question when the
 terminal already has access, and never fails the install over Finder;
@@ -46,8 +46,8 @@ at a time; the Linux link explains itself.
    on the user's Mac (it downloads several GB). When it's on:
    `diskwise explain --backend apple --eval` and compare with qwen2.5:7b
    (11/15 categories, 0 overconfident).
-2. **Release the FDA work** (above) and have the user try `diskwise access
-   --open` and a fresh `install.sh` run in their own terminal.
+2. **Release the FDA work** (above; ask before tagging), then have the user
+   try the desktop app's first-launch dialog from the released app.
 3. **Small:** Linux desktop app for arm64 (only x86_64 is built); a `.tif`
    next to its own `.tif.gz` as a finding; desktop "Keep as is" in
    Duplicates doesn't refresh Over time until the next check; TUI and app
