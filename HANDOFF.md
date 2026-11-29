@@ -1,6 +1,6 @@
 # diskwise — handoff
 
-State of the project as of 2026-11-29 evening (v0.2.0 released; all pushed;
+State of the project as of 2026-11-29 evening (v0.2.1 released; all pushed;
 CI green), written so a new session can pick up without the conversation
 that built it. README.md covers
 what diskwise does and how to use it; this file covers how to work on it and
@@ -17,8 +17,7 @@ main. The user likes being shown real cases from their own disk before a
 policy is decided, wants everything **generic** (any Mac/Linux, never tuned
 to their disk), and wants **no deletion advice from any model, ever**.
 
-**Just added, on main but not in a release yet (ship it as v0.2.1/v0.3.0
-when convenient; ask the user before tagging):** Full Disk Access guidance.
+**Released in v0.2.1 (2026-11-29):** Full Disk Access guidance.
 The user found "give Full Disk Access" too vague at install. macOS never lets
 a program grant it (only the person, or MDM), so diskwise now gets them
 there: `diskwise_core::access` (`granted()` reuses
@@ -46,8 +45,8 @@ at a time; the Linux link explains itself.
    on the user's Mac (it downloads several GB). When it's on:
    `diskwise explain --backend apple --eval` and compare with qwen2.5:7b
    (11/15 categories, 0 overconfident).
-2. **Release the FDA work** (above; ask before tagging), then have the user
-   try the desktop app's first-launch dialog from the released app.
+2. **Have the user try the desktop app's first-launch dialog** from the
+   released v0.2.1 app (does it notice access without a relaunch?).
 3. **Small:** Linux desktop app for arm64 (only x86_64 is built); a `.tif`
    next to its own `.tif.gz` as a finding; desktop "Keep as is" in
    Duplicates doesn't refresh Over time until the next check; TUI and app
