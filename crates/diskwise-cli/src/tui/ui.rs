@@ -18,7 +18,9 @@ use ratatui::widgets::{
     Wrap,
 };
 
-use super::app::{App, DupeState, Modal, OtRow, SETTING_ROWS, SRow, Section, Tab};
+use super::app::{
+    AiState, App, DupeState, Modal, NOT_A_SUGGESTION, OtRow, SETTING_ROWS, SRow, Section, Tab,
+};
 use super::theme::th;
 use diskwise_core::dupes::Action as DupeAction;
 use diskwise_core::overtime::signed;
@@ -559,7 +561,7 @@ fn tilde(path: &str) -> String {
 }
 
 fn draw_suggestions(f: &mut Frame, app: &App, area: Rect) {
-    let rows: Vec<Row> = app
+    let mut rows: Vec<Row> = app
         .findings
         .iter()
         .enumerate()
@@ -591,6 +593,45 @@ fn draw_suggestions(f: &mut Frame, app: &App, area: Rect) {
             })
         })
         .collect();
+    // Unrecognised folders, under a heading row of their own: guesses, never
+    // suggestions, so no safety level and no action.
+    let mut selected = app.suggestion;
+    if !app.ai_rows.is_empty() || matches!(app.ai_state, AiState::Unavailable(_)) {
+        let (title, status) = app.ai_heading();
+        rows.push(Row::new(vec![
+            Cell::from(""),
+            Cell::from(""),
+            Cell::from(Span::styled(title, accent().bold())),
+            Cell::from(""),
+            Cell::from(Span::styled(status, accent())),
+        ]));
+        if selected >= app.findings.len() {
+            selected += 1;
+        }
+        let asking = app.ai_current();
+        for (i, r) in app.ai_rows.iter().enumerate() {
+            let (owner, note) = match &r.answer {
+                Some(Ok(e)) => (format!("Probably {}", e.owner), "AI guess".to_string()),
+                Some(Err(_)) => ("No answer".to_string(), "AI guess".to_string()),
+                None if asking == Some(i) => ("Asking…".to_string(), String::new()),
+                None => ("Waiting".to_string(), String::new()),
+            };
+            rows.push(
+                Row::new(vec![
+                    Cell::from(Line::from(human_bytes(r.request.bytes)).right_aligned()),
+                    Cell::from(Span::styled("○ guess", muted())),
+                    Cell::from(owner),
+                    Cell::from(Span::styled(note, muted())),
+                    Cell::from(Span::styled(tilde(&r.request.path), muted())),
+                ])
+                .style(if app.findings.len() + i == app.suggestion {
+                    th().selected()
+                } else {
+                    Style::new()
+                }),
+            );
+        }
+    }
     let table = Table::new(
         rows,
         [
@@ -601,12 +642,93 @@ fn draw_suggestions(f: &mut Frame, app: &App, area: Rect) {
             Constraint::Fill(1),
         ],
     );
-    let mut state = TableState::default().with_selected(Some(app.suggestion));
+    let mut state = TableState::default().with_selected(Some(selected));
     f.render_stateful_widget(selection_table(table), area, &mut state);
+}
+
+fn draw_guess_details(f: &mut Frame, app: &App, row: &super::app::AiRow, area: Rect) {
+    let r = &row.request;
+    let mut lines = vec![
+        Line::from(Span::styled(
+            format!("  {}  {}", human_bytes(r.bytes), tilde(&r.path)),
+            Style::new().bold(),
+        )),
+        Line::from(""),
+    ];
+    let model = app.ai_model.as_deref().unwrap_or("local model");
+    match &row.answer {
+        Some(Ok(e)) => {
+            lines.push(Line::from(vec![
+                Span::styled("  Probably: ", muted()),
+                Span::raw(e.owner.clone()),
+            ]));
+            lines.push(Line::from(vec![
+                Span::styled("  What it may be: ", muted()),
+                Span::raw(e.what.clone()),
+            ]));
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "  Guessed by the {model} on this machine, which says {} confidence.",
+                    e.confidence
+                ),
+                muted(),
+            )));
+        }
+        Some(Err(why)) => lines.push(Line::from(Span::styled(
+            format!("  The {model} gave no usable answer: {why}"),
+            muted(),
+        ))),
+        None => lines.push(Line::from(Span::styled(
+            match &app.ai_state {
+                AiState::Unavailable(why) => format!("  {why}"),
+                _ => format!("  Asking the {model}…"),
+            },
+            muted(),
+        ))),
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        format!("  {NOT_A_SUGGESTION}"),
+        Style::new().fg(th().caution),
+    )));
+    lines.push(Line::from(""));
+    let names: Vec<&str> = r.items.iter().map(|c| c.name.as_str()).collect();
+    lines.push(Line::from(Span::styled(
+        format!(
+            "  Sent to the model (on this machine, never file contents): {}, its size, when it last changed{}",
+            r.shown,
+            if names.is_empty() {
+                String::new()
+            } else {
+                format!(", and the names of its largest items: {}", names.join(", "))
+            }
+        ),
+        muted(),
+    )));
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(section("Unrecognised folder · AI guess")),
+        area,
+    );
 }
 
 fn draw_suggestion_details(f: &mut Frame, app: &App, area: Rect) {
     let block = section("Details");
+    if let Some(row) = app.selected_ai_row() {
+        return draw_guess_details(f, app, row, area);
+    }
+    if let AiState::Unavailable(why) = &app.ai_state
+        && app.suggestion >= app.findings.len()
+    {
+        f.render_widget(
+            Paragraph::new(format!(" {why}"))
+                .wrap(Wrap { trim: false })
+                .block(block),
+            area,
+        );
+        return;
+    }
     let Some(fd) = app.selected_finding() else {
         f.render_widget(Paragraph::new(" No suggestions.").block(block), area);
         return;
@@ -1355,6 +1477,14 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
                 ("?", "help"),
                 ("q", "quit"),
             ]),
+            // A guess offers nothing to do but look.
+            Tab::Suggestions if app.selected_ai_row().is_some() => key_hints(&[
+                ("↑↓", "move"),
+                ("⏎", "show in browser"),
+                ("r", "rescan"),
+                ("?", "help"),
+                ("q", "quit"),
+            ]),
             Tab::Suggestions => key_hints(&[
                 ("↑↓", "move"),
                 ("⏎", "show in browser"),
@@ -1763,6 +1893,44 @@ mod tests {
     /// Visual check against a real snapshot (optionally DISKWISE_COLOR=16 etc., and
     /// DISKWISE_RENDER_DIR to also write each screen's cells as JSON):
     /// DISKWISE_SNAPSHOT=snap.json cargo test -p diskwise-cli render_real -- --ignored --nocapture
+    #[test]
+    fn guesses_show_as_guesses() {
+        use diskwise_core::explain::run::Update;
+        let mut app = super::super::app::disk_app_for_ai();
+        app.settings.llm.enabled = true;
+        app.start_ai();
+        app.ai_update(Update::Connected("ollama:qwen2.5:7b".into()));
+        let answer = diskwise_core::explain::parse_reply(
+            r#"{"what":"Settings and caches of the Foo tool.","owner":"Foo","category":"app_managed","regenerable":"no","confidence":"medium"}"#,
+        )
+        .map_err(|e| e.to_string());
+        app.ai_update(Update::Answer {
+            index: 0,
+            answer,
+            cached: false,
+        });
+        app.ai_update(Update::Done);
+        app.suggestion = app.findings.len();
+        let screen = render(&app, 140, 36);
+        assert!(screen.contains("Unrecognised folders"), "{screen}");
+        assert!(
+            screen.contains("guesses by the ollama:qwen2.5:7b, not suggestions"),
+            "{screen}"
+        );
+        assert!(
+            !screen.contains("trash all"),
+            "no Trash on a guess: {screen}"
+        );
+        assert!(screen.contains("○ guess"), "{screen}");
+        assert!(screen.contains("Probably Foo"), "{screen}");
+        assert!(
+            screen.contains("What it may be: Settings and caches of the Foo tool."),
+            "{screen}"
+        );
+        assert!(screen.contains("Not a suggestion"), "{screen}");
+        assert!(screen.contains("/home/v/.foo"), "{screen}");
+    }
+
     #[test]
     fn sparklines() {
         assert_eq!(sparkline(&[0, 7, 14], 3), "▁▅█");

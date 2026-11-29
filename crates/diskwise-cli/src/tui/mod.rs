@@ -47,7 +47,16 @@ fn run_inner(terminal: &mut DefaultTerminal, opts: &Options) -> Result<()> {
     loop {
         let rules = crate::load_rules(snap.platform(), opts.rules.as_deref())?;
         let findings = diskwise_core::analyze(&snap, &rules, crate::now());
+        // Picked now (it needs the rules); asked about only if the local
+        // model is on in Settings.
+        let candidates = diskwise_core::explain::candidates(
+            &snap,
+            &rules,
+            &findings,
+            &diskwise_core::explain::Options::default(),
+        );
         let mut app = App::new(snap, findings);
+        app.ai_candidates = candidates;
         if from_saved {
             app.status = Some(
                 "Showing a saved scan: press r to scan again before moving anything to the Trash."
@@ -57,11 +66,14 @@ fn run_inner(terminal: &mut DefaultTerminal, opts: &Options) -> Result<()> {
             from_saved = false;
         }
         app.start_dupes();
+        app.start_ai();
 
         while !app.quit && !app.rescan_requested {
             terminal.draw(|f| ui::draw(f, &app))?;
             // While duplicates are being checked, wake up to redraw progress.
-            let ready = !app.dupes_checking() || event::poll(Duration::from_millis(150))?;
+            // So does the local model, as answers come in.
+            let busy = app.dupes_checking() || app.ai_asking();
+            let ready = !busy || event::poll(Duration::from_millis(150))?;
             if ready
                 && let Event::Key(key) = event::read()?
                 && key.kind == KeyEventKind::Press
@@ -69,6 +81,7 @@ fn run_inner(terminal: &mut DefaultTerminal, opts: &Options) -> Result<()> {
                 handle_key(&mut app, key);
             }
             app.poll_dupes();
+            app.poll_ai();
         }
         if app.quit {
             return Ok(());

@@ -7,9 +7,11 @@ use diskwise_core::actions::{Protection, check_trash};
 use diskwise_core::rules::{Action, Safety};
 use diskwise_core::{Finding, Node, NodeKind, Platform, Snapshot};
 
+mod ai;
 mod dupes;
 mod overtime;
 mod settings;
+pub use ai::{AiRow, AiState, NOT_A_SUGGESTION};
 pub use dupes::{DupeGroup, DupeState, PlanItem};
 pub use overtime::{OtRow, Section};
 pub use settings::{ROWS as SETTING_ROWS, SKey, SRow};
@@ -150,6 +152,14 @@ pub struct App {
     pub settings_problem: Option<String>,
     pub settings_sel: usize,
     pub schedule: diskwise_core::schedule::Status,
+    // ── Unrecognised folders (local model) ──
+    /// The folders worth explaining, picked when the scan is analysed.
+    pub ai_candidates: Vec<diskwise_core::explain::Request>,
+    /// What's shown at the end of Suggestions (empty while the model is off).
+    pub ai_rows: Vec<AiRow>,
+    pub ai_state: AiState,
+    /// The model answering, once connected (e.g. `ollama:qwen2.5:7b`).
+    pub ai_model: Option<String>,
 }
 
 impl App {
@@ -198,6 +208,10 @@ impl App {
             settings_problem: None,
             settings_sel: 1,
             schedule: Default::default(),
+            ai_candidates: Vec::new(),
+            ai_rows: Vec::new(),
+            ai_state: AiState::Off,
+            ai_model: None,
         };
         if let Some(path) = settings::settings_location() {
             match diskwise_core::settings::Settings::load(&path) {
@@ -246,9 +260,7 @@ impl App {
                 }
             }
         }
-        if self.suggestion >= self.findings.len() {
-            self.suggestion = self.findings.len().saturating_sub(1);
-        }
+        self.clamp_suggestion();
     }
 
     // ── Tree access ─────────────────────────────────────────────────────────
@@ -338,7 +350,9 @@ impl App {
     pub fn move_selection(&mut self, delta: isize) {
         match self.tab {
             Tab::Browse => self.selected = step(self.selected, delta, self.entries().len()),
-            Tab::Suggestions => self.suggestion = step(self.suggestion, delta, self.findings.len()),
+            Tab::Suggestions => {
+                self.suggestion = step(self.suggestion, delta, self.suggestion_count())
+            }
             Tab::Duplicates => self.move_dupe(delta),
             Tab::OverTime => self.move_ot(delta),
             Tab::Settings => self.move_setting(delta),
@@ -358,7 +372,7 @@ impl App {
     pub fn select_last(&mut self) {
         match self.tab {
             Tab::Browse => self.selected = self.entries().len().saturating_sub(1),
-            Tab::Suggestions => self.suggestion = self.findings.len().saturating_sub(1),
+            Tab::Suggestions => self.suggestion = self.suggestion_count().saturating_sub(1),
             Tab::Duplicates => self.move_dupe(isize::MAX / 2),
             Tab::OverTime => self.move_ot(isize::MAX / 2),
             Tab::Settings => self.move_setting(isize::MAX / 2),
@@ -395,6 +409,11 @@ impl App {
                 }
             }
             Tab::Suggestions => {
+                // A guessed folder can be looked at too (only looked at).
+                if let Some(row) = self.selected_ai_row() {
+                    let path = row.request.path.clone();
+                    return self.reveal(&path);
+                }
                 let Some(path) = self
                     .selected_finding()
                     .and_then(|f| f.items.first())
@@ -855,7 +874,7 @@ fn sort_tree(node: &mut Node, sort: SortBy) {
 }
 
 #[cfg(test)]
-pub(super) use test_support::{disk_app, sample_app};
+pub(super) use test_support::{disk_app, disk_app_for_ai, sample_app};
 
 #[cfg(test)]
 mod test_support {
@@ -924,6 +943,20 @@ mod test_support {
         std::fs::write(dir.join("home/v/docs/c"), vec![0u8; 200]).unwrap();
         let r = std::fs::canonicalize(&dir).unwrap().display().to_string();
         (sample_app(&r), r, dir)
+    }
+
+    /// The sample app with one unrecognised folder to ask a model about.
+    pub fn disk_app_for_ai() -> App {
+        let mut app = sample_app("/r");
+        app.ai_candidates = vec![diskwise_core::explain::Request {
+            path: "/r/home/v/.foo".into(),
+            shown: "~/.foo".into(),
+            os: "macos".into(),
+            bytes: 600_000_000,
+            newest_mtime: 0,
+            items: vec![],
+        }];
+        app
     }
 
     /// A snapshot rooted at `root` (made up unless created by `disk_app`).

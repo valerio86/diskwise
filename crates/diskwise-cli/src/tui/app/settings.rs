@@ -82,6 +82,20 @@ fn step_in<T: PartialOrd + Copy>(steps: &[T], cur: T, delta: isize) -> T {
     steps[j.min(steps.len() - 1)]
 }
 
+/// The local model row's value.
+fn llm_label(l: &diskwise_core::settings::Llm) -> String {
+    use diskwise_core::explain::Backend;
+    if !l.enabled {
+        return "off".into();
+    }
+    match (l.backend, &l.model) {
+        (Backend::Auto, None) => "on · auto".into(),
+        (Backend::Auto, Some(m)) | (Backend::Ollama, Some(m)) => format!("on · Ollama ({m})"),
+        (Backend::Apple, _) => "on · Apple's on-device model".into(),
+        (Backend::Ollama, None) => "on · Ollama".into(),
+    }
+}
+
 fn yes(b: bool) -> &'static str {
     if b { "on" } else { "off" }
 }
@@ -217,8 +231,8 @@ impl App {
             ),
             SKey::Llm => (
                 "Explain unknown folders",
-                "off · coming next".into(),
-                "A small local model to explain folders no rule recognises. Optional and off by default; it isn't built yet.".into(),
+                llm_label(&s.llm),
+                "Asks a model on this machine what big folders no rule recognises might be, and lists its guesses at the end of Suggestions. Guesses only, never suggestions: no actions. Only app and system folders are described (path, size, names of the largest items), never your own files or anything's contents. auto = Apple's on-device model if this Mac has it, else Ollama.".into(),
             ),
             SKey::Colors => (
                 "Colours",
@@ -277,8 +291,21 @@ impl App {
             SKey::RunNow => return self.run_snapshot_now(),
             SKey::Remembered => return self.open_remembered(),
             SKey::Llm => {
-                self.status = Some("The local model comes in the next version.".into());
-                return;
+                // off → auto → Apple → Ollama → off (and back with ←).
+                use diskwise_core::explain::Backend;
+                const CYCLE: [(bool, Backend); 4] = [
+                    (false, Backend::Auto),
+                    (true, Backend::Auto),
+                    (true, Backend::Apple),
+                    (true, Backend::Ollama),
+                ];
+                let cur = (s.llm.enabled, s.llm.backend);
+                let i = CYCLE
+                    .iter()
+                    .position(|c| *c == cur || (!cur.0 && !c.0))
+                    .unwrap_or(0);
+                let j = (i as isize + delta.signum()).rem_euclid(CYCLE.len() as isize) as usize;
+                (s.llm.enabled, s.llm.backend) = CYCLE[j];
             }
             SKey::Time => {
                 let (h, m) =
@@ -327,6 +354,7 @@ impl App {
                 // A changed time moves the installed job.
                 SKey::Time if self.schedule.installed => self.install_snapshots(),
                 SKey::Duplicates => self.start_dupes(),
+                SKey::Llm => self.start_ai(),
                 SKey::Versions
                 | SKey::Cold
                 | SKey::Growth

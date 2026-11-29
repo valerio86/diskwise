@@ -117,6 +117,25 @@ So `ollama::SUGGESTED` recommends qwen2.5:7b (llama as the 2 GB option).
 Common misses: `~/.cargo/registry` (not seen as cache), `/opt/homebrew`
 (app_managed), WhatsApp data called regenerable by qwen (capped at review).
 
+**Milestone 4, in progress (2026-11-29):** core `explain::run::ask_all`
+(background loop: connect, cache, ask, save each answer, stop when the
+listener goes away) + TUI done: unrecognised folders under an
+"Unrecognised folders" heading at the end of Suggestions (`app/ai.rs`),
+detail pane = what it may be / probably owner / confidence + fixed
+`NOT_A_SUGGESTION` + what was sent; no Trash on guess rows; ⏎ reveals in
+Browse; Settings "Explain unknown folders" cycles off/auto/Apple/Ollama.
+**Next: the desktop app** (not started): Session gets `ai_generation` +
+an AiView; main.rs `check_ai` like `check_dupes` (thread running
+`ask_all`, emitting an `ai` event per update, ignoring stale
+generations), called after a scan and when `set_settings` changes `llm`
+(add `llm` to `Changed`); an `ai_view` command; app.js: an
+"Unrecognised folders · guesses, not suggestions" group in Suggestions,
+a detail panel with no Trash button, and the Local model row (toggle +
+backend select) replacing the greyed placeholder. Then: export for AI
+analysis, Linux desktop package. Install mockup (5 screens incl. a
+proposed Full Disk Access first-run screen):
+https://claude.ai/artifact/J4gp74R3yKp5uUJAyGJFyP
+
 **Agreed ideas for phase 5 (2026-11-29, user):**
 - **"Export for AI analysis"** as an explicit feature: a Markdown file with
   instructions for the model plus the same payloads (same location rules,

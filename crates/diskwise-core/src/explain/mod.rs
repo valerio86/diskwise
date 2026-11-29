@@ -16,6 +16,7 @@ pub mod apple;
 pub mod cache;
 pub mod eval;
 pub mod ollama;
+pub mod run;
 
 use std::collections::{HashMap, HashSet};
 
@@ -119,6 +120,16 @@ pub enum Confidence {
     Low,
     Medium,
     High,
+}
+
+impl std::fmt::Display for Confidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(match self {
+            Confidence::Low => "low",
+            Confidence::Medium => "medium",
+            Confidence::High => "high",
+        })
+    }
 }
 
 /// A model's category: the rules' categories, or `unknown`. Written as the

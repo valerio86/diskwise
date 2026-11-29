@@ -1086,7 +1086,7 @@ fn run_eval(
         );
         match &g.answer {
             Ok(e) => println!(
-                "              model: {}, regenerable {:?}, {:?} confidence → {} · {}",
+                "              model: {}, regenerable {:?}, {} confidence → {} · {}",
                 String::from(e.category),
                 e.regenerable,
                 e.confidence,
@@ -1243,7 +1243,7 @@ fn run_explain(
         match a {
             Ok((e, _)) => {
                 println!(
-                    "  Probably: {} · the model says {:?} confidence",
+                    "  Probably: {} · the model says {} confidence",
                     e.owner, e.confidence
                 );
                 println!("  What it may be: {}", e.what);
