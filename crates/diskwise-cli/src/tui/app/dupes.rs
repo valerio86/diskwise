@@ -232,6 +232,8 @@ impl App {
         if next == Action::Keep || now == Some(Action::Keep) {
             self.prefs.set_kept(&path, next == Action::Keep);
             self.save_prefs();
+            // Over time honors "kept as it is" too.
+            self.refresh_overtime();
         }
         if next == Action::Trash && synced {
             self.status = Some("This copy is in a synced folder: moving it to the Trash removes it on every synced device too.".into());
@@ -437,25 +439,7 @@ impl App {
         self.reindex();
         self.selected = self.selected.min(self.entries().len().saturating_sub(1));
         self.start_dupes();
-        let mut parts = Vec::new();
-        if trashed > 0 {
-            parts.push(format!("moved {trashed} copy(ies) to the Trash"));
-        }
-        if stored > 0 {
-            parts.push(format!("stored {stored} copy(ies) once"));
-        }
-        let mut msg = if parts.is_empty() {
-            "Nothing was changed.".to_string()
-        } else {
-            let mut m = parts.join(" and ");
-            m[..1].make_ascii_uppercase();
-            let when = if trashed > 0 {
-                " (Trash space is freed when the Trash is emptied)"
-            } else {
-                ""
-            };
-            format!("{m}: {}{when}.", diskwise_core::human_bytes(freed))
-        };
+        let mut msg = diskwise_core::wording::dupes_done(trashed, stored, freed);
         if !failures.is_empty() {
             msg.push_str(&format!(
                 " {} failed: {}",
@@ -582,7 +566,7 @@ mod tests {
             trashed.borrow_mut().push(p.to_path_buf());
             std::fs::remove_file(p).map_err(|e| e.to_string())
         });
-        assert!(msg.starts_with("Moved 2 copy(ies) to the Trash"), "{msg}");
+        assert!(msg.starts_with("Moved 2 copies to the Trash"), "{msg}");
         assert_eq!(trashed.borrow().len(), 2);
         assert!(d.join("Docs/a.bin").exists(), "the keeper stays");
         // The candidate list no longer has the trashed copies.

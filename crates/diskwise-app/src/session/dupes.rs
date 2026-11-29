@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use diskwise_core::dupes::act::{self, How, Step};
 use diskwise_core::dupes::{self, Action, Copy, Prefs, Report, Shared, prefs};
-use diskwise_core::human_bytes;
 use serde::Serialize;
 
 use super::{Session, TrashResult, ancestors};
@@ -234,7 +233,13 @@ impl Session {
     }
 
     /// Set what happens to one extra copy (only to one of its `choices`).
-    pub fn dupe_set_action(&mut self, id: &str, path: &str, action: Action) -> Result<(), String> {
+    /// True when a remembered "keep as is" changed, which Over time honors too.
+    pub fn dupe_set_action(
+        &mut self,
+        id: &str,
+        path: &str,
+        action: Action,
+    ) -> Result<bool, String> {
         let g = self.group_mut(id)?;
         let i = g
             .copies
@@ -255,11 +260,12 @@ impl Session {
         g.copies[i].action = Some(action);
         g.reclaimable = dupes::reclaimable(&g.copies);
         self.choices.set_action(path, action);
-        if action == Action::Keep || was == Some(Action::Keep) {
+        let kept_changed = action == Action::Keep || was == Some(Action::Keep);
+        if kept_changed {
             self.prefs.set_kept(path, action == Action::Keep);
             self.save_prefs()?;
         }
-        Ok(())
+        Ok(kept_changed)
     }
 
     /// Keep `path` instead of the current keeper; offers to remember it for the folders.
@@ -434,28 +440,7 @@ impl Session {
         self.reanalyze();
         // The group is done with (what's left is re-checked in the background).
         self.dupe_groups.retain(|g| g.id != id);
-        let mut parts = Vec::new();
-        if trashed > 0 {
-            parts.push(format!("moved {trashed} to the Trash"));
-        }
-        if stored > 0 {
-            parts.push(format!("stored {stored} once"));
-        }
-        let mut message = if parts.is_empty() {
-            "Nothing was changed.".to_string()
-        } else {
-            let mut m = format!(
-                "Copies: {}. {} freed",
-                parts.join(" and "),
-                human_bytes(freed)
-            );
-            m.push_str(if trashed > 0 {
-                " once the Trash is emptied."
-            } else {
-                "."
-            });
-            m
-        };
+        let mut message = diskwise_core::wording::dupes_done(trashed, stored, freed);
         if !failures.is_empty() {
             message.push_str(&format!(" {} failed.", failures.len()));
         }
@@ -623,7 +608,11 @@ mod tests {
                 .is_err()
         );
         assert!(s.dupe_set_action(&id, &other, Action::Review).is_err());
-        s.dupe_set_action(&id, &other, Action::Trash).unwrap();
+        // Only a change to "keep as is" (remembered, so Over time needs
+        // working out again) is reported as one.
+        assert!(s.dupe_set_action(&id, &other, Action::Keep).unwrap());
+        assert!(s.dupe_set_action(&id, &other, Action::Trash).unwrap());
+        assert!(!s.dupe_set_action(&id, &other, Action::Trash).unwrap());
 
         let DupePlan::Confirm { steps, .. } = s.dupe_plan(&id) else {
             panic!("expected a plan");

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use diskwise_core::actions::{Protection, check_trash};
 use diskwise_core::rules::{Action, Safety};
+use diskwise_core::wording;
 use diskwise_core::{Finding, Node, NodeKind, Platform, Snapshot};
 
 mod ai;
@@ -527,8 +528,8 @@ impl App {
     pub fn request_trash(&mut self) {
         if !self.live {
             self.modal = Some(Modal::Message {
-                title: "Scan again first".into(),
-                body: "This is a saved scan. It may be out of date or from another machine, so diskwise won't move anything to the Trash from it. Press r to scan again.".into(),
+                title: wording::SAVED_SCAN_TITLE.into(),
+                body: format!("{} Press r to scan again.", wording::SAVED_SCAN),
             });
             return;
         }
@@ -560,7 +561,7 @@ impl App {
                     .then(|| node.target.clone().unwrap_or_else(|| "its target".into()));
                 if let Err(reason) = self.check(&path) {
                     self.modal = Some(Modal::Message {
-                        title: "Can't move this to the Trash".into(),
+                        title: wording::CANT_TRASH.into(),
                         body: reason,
                     });
                     return;
@@ -568,9 +569,7 @@ impl App {
                 if let Some(points_to) = link_target {
                     self.modal = Some(Modal::ConfirmTrash {
                         targets: vec![target],
-                        warning: Some(format!(
-                            "This is a link. Only the link is moved to the Trash, not {points_to}, so this frees almost no space."
-                        )),
+                        warning: Some(wording::link_warning(&points_to)),
                     });
                     return;
                 }
@@ -582,19 +581,11 @@ impl App {
                     }
                     Some((f, direct)) => Modal::ConfirmTrash {
                         targets: vec![target],
-                        warning: warning_for(&f, direct),
-                    },
-                    None if in_home => Modal::ConfirmTrash {
-                        targets: vec![target],
-                        warning: Some(
-                            "No suggestion covers this item. Make sure you don't need it.".into(),
-                        ),
+                        warning: wording::warning_for(&f, direct),
                     },
                     None => Modal::ConfirmTrash {
                         targets: vec![target],
-                        warning: Some(
-                            "This is outside your home folder and no suggestion covers it. Apps and system tools may depend on it: only continue if you know what it is.".into(),
-                        ),
+                        warning: Some(wording::uncovered_warning(in_home)),
                     },
                 });
             }
@@ -617,26 +608,15 @@ impl App {
                         .and_then(|(_, r)| r.clone().err())
                         .unwrap_or_default();
                     self.modal = Some(Modal::Message {
-                        title: "Nothing to move".into(),
-                        body: format!("diskwise can't move any of these items. {why}"),
+                        title: wording::NOTHING_TO_MOVE.into(),
+                        body: wording::none_movable(&why),
                     });
                     return;
                 }
-                let mut warning = warning_for(&f, true);
-                if !protected.is_empty() {
-                    let note = format!(
-                        "Left out: {}.",
-                        protected
-                            .iter()
-                            .map(|(i, _)| i.path.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    );
-                    warning = Some(match warning {
-                        Some(w) => format!("{w} {note}"),
-                        None => note,
-                    });
-                }
+                let warning = wording::with_left_out(
+                    wording::warning_for(&f, true),
+                    protected.iter().map(|(i, _)| i.path.as_str()),
+                );
                 let targets = allowed
                     .into_iter()
                     .map(|(i, _)| TrashTarget {
@@ -703,14 +683,7 @@ impl App {
         self.reindex();
         self.selected = self.selected.min(self.entries().len().saturating_sub(1));
 
-        let mut msg = if moved_count > 0 {
-            format!(
-                "Moved {moved_count} item(s), {}, to the Trash. The space is freed when the Trash is emptied.",
-                diskwise_core::human_bytes(moved)
-            )
-        } else {
-            "Nothing was moved.".to_string()
-        };
+        let mut msg = wording::moved(moved_count, moved);
         if !failures.is_empty() {
             msg.push_str(&format!(
                 " {} failed: {}",
@@ -787,33 +760,9 @@ impl App {
 }
 
 fn refusal(f: &Finding) -> Modal {
-    let why = match f.action {
-        Action::InApp => {
-            "This should be cleared from inside the app that owns it, or the app may get confused or put it straight back."
-        }
-        Action::Admin => {
-            "This is owned by the system and needs your admin password, so diskwise won't touch it."
-        }
-        Action::Info => "There's nothing here to delete: this explains where space went.",
-        _ => "diskwise won't move this to the Trash.",
-    };
     Modal::Message {
         title: f.title.clone(),
-        body: format!("{why}\n\nWhat to do: {}", f.how),
-    }
-}
-
-fn warning_for(f: &Finding, direct: bool) -> Option<String> {
-    let inside = if direct {
-        String::new()
-    } else {
-        format!(" (this is inside \"{}\")", f.title)
-    };
-    match (f.safety, f.action) {
-        (_, Action::Archive) => Some(format!("Your data{inside}: back it up first. {}", f.how)),
-        (Safety::Review, _) => Some(format!("Review first{inside}: {}", f.how)),
-        (Safety::Caution, _) => Some(format!("Before you confirm{inside}: {}", f.how)),
-        (Safety::Safe, _) => None,
+        body: wording::refusal(f),
     }
 }
 

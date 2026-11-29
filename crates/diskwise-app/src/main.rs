@@ -318,15 +318,18 @@ async fn dupes(state: State<'_, Arc<AppState>>) -> Result<DupesView, String> {
 
 #[tauri::command]
 async fn dupe_set_action(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     id: String,
     path: String,
     action: DupeAction,
 ) -> Result<DupesView, String> {
-    with_session(&state, |s| {
-        s.dupe_set_action(&id, &path, action)?;
-        Ok(s.dupes_view())
-    })?
+    let kept_changed = with_session(&state, |s| s.dupe_set_action(&id, &path, action))??;
+    if kept_changed {
+        // Over time honors "kept as it is" too; the UI reloads it on `overtime-done`.
+        refresh_overtime(&app, &state);
+    }
+    with_session(&state, |s| s.dupes_view())
 }
 
 #[tauri::command]

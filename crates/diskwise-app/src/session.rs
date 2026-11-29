@@ -5,7 +5,8 @@ use std::collections::HashMap;
 
 use diskwise_core::actions::{Protection, check_trash, move_to_trash};
 use diskwise_core::rules::{Action, Category, Safety};
-use diskwise_core::{Finding, NodeKind, RuleSet, Snapshot, analyze, human_bytes};
+use diskwise_core::wording;
+use diskwise_core::{Finding, NodeKind, RuleSet, Snapshot, analyze};
 use serde::Serialize;
 
 pub mod ai;
@@ -420,8 +421,11 @@ impl Session {
 
     fn saved_snapshot_refusal() -> Plan {
         refuse(
-            "Scan again first",
-            "This is a saved scan. It may be out of date or from another machine, so diskwise won't move anything to the Trash from it. Click Scan again, then try once more.".into(),
+            wording::SAVED_SCAN_TITLE,
+            format!(
+                "{} Click Scan again, then try once more.",
+                wording::SAVED_SCAN
+            ),
         )
     }
 
@@ -431,7 +435,7 @@ impl Session {
             return Self::saved_snapshot_refusal();
         }
         if let Err(reason) = check_trash(&self.snap, path, &self.protection) {
-            return refuse("Can't move this to the Trash", reason);
+            return refuse(wording::CANT_TRASH, reason);
         }
         let Some(node) = self.snap.node(path) else {
             return refuse("Not found", format!("{path} isn't in the scan any more."));
@@ -442,12 +446,7 @@ impl Session {
         }];
         if node.kind == NodeKind::Link {
             let to = node.target.clone().unwrap_or_else(|| "its target".into());
-            return confirm(
-                target,
-                Some(format!(
-                    "This is a link. Only the link is moved to the Trash, not {to}, so this frees almost no space."
-                )),
-            );
+            return confirm(target, Some(wording::link_warning(&to)));
         }
         match self.coverage(path) {
             Some((i, direct)) => {
@@ -455,15 +454,11 @@ impl Session {
                 if !matches!(f.action, Action::Trash | Action::Archive) {
                     return refusal(f);
                 }
-                confirm(target, warning_for(f, direct))
+                confirm(target, wording::warning_for(f, direct))
             }
-            None if self.protection.in_home(path) => confirm(
-                target,
-                Some("No suggestion covers this item. Make sure you don't need it.".into()),
-            ),
             None => confirm(
                 target,
-                Some("This is outside your home folder and no suggestion covers it. Apps and system tools may depend on it: only continue if you know what it is.".into()),
+                Some(wording::uncovered_warning(self.protection.in_home(path))),
             ),
         }
     }
@@ -489,26 +484,12 @@ impl Session {
                 .first()
                 .and_then(|(_, r)| r.clone().err())
                 .unwrap_or_default();
-            return refuse(
-                "Nothing to move",
-                format!("diskwise can't move any of these items. {why}"),
-            );
+            return refuse(wording::NOTHING_TO_MOVE, wording::none_movable(&why));
         }
-        let mut warning = warning_for(f, true);
-        if !refused.is_empty() {
-            let note = format!(
-                "Left out: {}.",
-                refused
-                    .iter()
-                    .map(|(i, _)| i.path.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            warning = Some(match warning {
-                Some(w) => format!("{w} {note}"),
-                None => note,
-            });
-        }
+        let warning = wording::with_left_out(
+            wording::warning_for(f, true),
+            refused.iter().map(|(i, _)| i.path.as_str()),
+        );
         confirm(
             allowed
                 .into_iter()
@@ -555,15 +536,7 @@ impl Session {
             }
         }
         self.reanalyze();
-        let mut message = if moved > 0 {
-            format!(
-                "Moved {moved} item{} ({}) to the Trash. The space comes back when you empty the Trash.",
-                if moved == 1 { "" } else { "s" },
-                human_bytes(bytes)
-            )
-        } else {
-            "Nothing was moved.".to_string()
-        };
+        let mut message = wording::moved(moved, bytes);
         if !failures.is_empty() {
             message.push_str(&format!(" {} failed.", failures.len()));
         }
@@ -607,31 +580,7 @@ fn refuse(title: &str, body: String) -> Plan {
 }
 
 fn refusal(f: &Finding) -> Plan {
-    let why = match f.action {
-        Action::InApp => {
-            "This should be cleared from inside the app that owns it, or the app may get confused or put it straight back."
-        }
-        Action::Admin => {
-            "This is owned by the system and needs your admin password, so diskwise won't touch it."
-        }
-        Action::Info => "There's nothing here to delete: this explains where space went.",
-        _ => "diskwise won't move this to the Trash.",
-    };
-    refuse(&f.title, format!("{why}\n\nWhat to do: {}", f.how))
-}
-
-fn warning_for(f: &Finding, direct: bool) -> Option<String> {
-    let inside = if direct {
-        String::new()
-    } else {
-        format!(" (this is inside \"{}\")", f.title)
-    };
-    match (f.safety, f.action) {
-        (_, Action::Archive) => Some(format!("Your data{inside}: back it up first. {}", f.how)),
-        (Safety::Review, _) => Some(format!("Review first{inside}: {}", f.how)),
-        (Safety::Caution, _) => Some(format!("Before you confirm{inside}: {}", f.how)),
-        (Safety::Safe, _) => None,
-    }
+    refuse(&f.title, wording::refusal(f))
 }
 
 /// Prefixes of a display path, nearest first, excluding the path itself.

@@ -18,6 +18,7 @@ pub mod settings;
 pub mod suggest;
 pub mod system;
 pub mod versions;
+pub mod wording;
 
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
