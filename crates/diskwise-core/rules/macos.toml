@@ -161,13 +161,81 @@ how = "Move to the Trash."
 [[rule]]
 id = "wallpaper-aerials"
 title = "Wallpaper and screen saver videos"
-match = ["~/Library/Application Support/com.apple.wallpaper", "/Library/Application Support/com.apple.idleassetsd/Customer"]
+match = [
+  "~/Library/Application Support/com.apple.wallpaper",
+  "~/Library/Containers/com.apple.wallpaper.extension.aerials",
+  "/Library/Application Support/com.apple.idleassetsd/Customer",
+]
 min_size = "200M"
 category = "system"
 safety = "review"
 action = "info"
 why = "Aerial wallpaper and screen saver videos downloaded by macOS, plus wallpaper data. macOS manages these files."
 how = "Don't delete them by hand. Choosing a static wallpaper and screen saver in System Settings stops new downloads."
+
+[[rule]]
+id = "browser-old-versions"
+title = "Old browser versions inside the app"
+match = [
+  "/Applications/*.app/Contents/Frameworks/*Framework.framework/Versions/*",
+  "~/Applications/*.app/Contents/Frameworks/*Framework.framework/Versions/*",
+]
+kind = "dir"
+older_version = true
+min_size = "100M"
+category = "app_managed"
+safety = "caution"
+action = "in_app"
+why = "Chromium-based browsers (Chrome, Edge, Brave, …) install each update next to the version that's running, inside the app. The older copy is removed once the browser restarts, but it can linger if the browser is rarely quit."
+how = "Quit the browser completely and open it again. Don't delete folders inside the app by hand: that can break the app's code signature. If an old version is still there after a restart, reinstalling the browser leaves only the current one."
+
+[[rule]]
+id = "browser-site-caches"
+title = "Browser site caches"
+match = [
+  "~/Library/Application Support/{Google/Chrome,Google/Chrome Beta,Google/Chrome Canary,Chromium,BraveSoftware/Brave-Browser,Microsoft Edge,Vivaldi,Arc/User Data}/*/{Service Worker/CacheStorage,Code Cache,GPUCache}",
+]
+category = "cache"
+safety = "caution"
+action = "trash"
+why = "Copies of sites and web apps a browser profile keeps for speed and offline use (Service Worker caches, compiled scripts). Sites download them again when visited."
+how = "Quit the browser first, then move the folder to the Trash. Web apps you use offline need to be opened online once to work offline again."
+
+[[rule]]
+id = "adobe-ai-models"
+title = "Adobe Camera Raw AI models"
+match = ["~/Library/Application Support/Adobe/CameraRaw/ModelZoo/CloudDownload"]
+min_size = "200M"
+category = "regenerable"
+safety = "caution"
+action = "trash"
+why = "Machine-learning models (Denoise, masking, and similar) that Lightroom, Photoshop and Camera Raw download the first time you use those features."
+how = "Quit Lightroom and Photoshop, then move the folder to the Trash. Each model downloads again the next time you use its feature."
+
+[[rule]]
+id = "adobe-uxp-old-extensions"
+title = "Old versions of Adobe extensions"
+match = ["/Library/Application Support/Adobe/UXP/extensions/*"]
+kind = "dir"
+older_version = true
+min_size = "10M"
+category = "app_managed"
+safety = "review"
+action = "admin"
+why = "Creative Cloud installs each update of its built-in extensions next to the previous ones; older copies sometimes stay behind."
+how = "Updating Creative Cloud usually tidies them. To remove old versions by hand, quit every Adobe app and Creative Cloud, then move folders with a newer sibling of the same name to the Trash (needs your admin password)."
+
+[[rule]]
+id = "claude-desktop-claude-code"
+title = "Old Claude Code versions (Claude desktop app)"
+match = ["~/Library/Application Support/Claude/claude-code/*"]
+older_version = true
+min_size = "10M"
+category = "app_managed"
+safety = "caution"
+action = "trash"
+why = "The Claude desktop app keeps its own copy of Claude Code and downloads each update next to the previous version."
+how = "Quit the Claude app, then move versions older than the newest to the Trash."
 
 # ── Developer tooling ───────────────────────────────────────────────────────
 
@@ -293,6 +361,54 @@ safety = "review"
 action = "info"
 why = "Per-user temporary files and caches managed by macOS."
 how = "Don't delete these by hand. A restart clears most of them."
+
+[[rule]]
+id = "sleep-and-swap"
+title = "Sleep image and swap"
+match = ["/private/var/vm"]
+min_size = "500M"
+category = "system"
+safety = "review"
+action = "info"
+why = "`sleepimage` holds memory contents so the Mac can resume after deep sleep (about the size of its memory, or less with compression), and swap files hold memory that didn't fit in RAM. macOS manages both."
+how = "Don't delete them. Swap shrinks after a restart; quitting memory-hungry apps keeps it small."
+
+[[rule]]
+id = "macos-downloadable-assets"
+title = "macOS downloaded assets"
+match = ["/System/Library/AssetsV2", "/private/var/MobileAsset"]
+min_size = "500M"
+category = "system"
+safety = "review"
+action = "info"
+why = "Components macOS downloads on demand: Siri and dictation models, language and voice data, fonts, Apple Intelligence models, and pieces of software updates."
+how = "Don't delete them by hand: macOS downloads and removes them itself. Installing a pending update clears staged update data; turning off features you don't use (Siri, dictation, extra voices or languages) lets macOS drop their assets."
+
+[[rule]]
+id = "unified-log"
+title = "System log store"
+match = ["/private/var/db/diagnostics", "/private/var/db/uuidtext"]
+min_size = "200M"
+category = "logs"
+safety = "review"
+action = "info"
+why = "macOS's unified log (what Console shows) and the symbol data it needs. macOS deletes old entries itself once the store reaches its size limit."
+how = "Nothing to do. If it stays very large, a restart usually lets macOS trim it."
+
+# A claimed folder isn't looked into, so this catch-all hides anything deeper in
+# an Apple container: rules for paths inside one (built-in or a user's) must
+# match at or above the container itself, or this rule must give way.
+[[rule]]
+id = "apple-app-containers"
+fallback = true
+title = "Data of Apple apps and background services"
+match = ["~/Library/Containers/com.apple.*", "~/Library/Group Containers/group.com.apple.*"]
+min_size = "100M"
+category = "app_managed"
+safety = "review"
+action = "info"
+why = "Sandboxed data of Apple's apps and background services: photo and media analysis, Maps, wallpapers, and the apps themselves. Some of it is your own data (notes, mail attachments, documents)."
+how = "Don't delete these folders by hand: manage the data in the app it belongs to. Background-service data (analysis, caches) is rebuilt by macOS."
 
 [[rule]]
 id = "command-line-tools"

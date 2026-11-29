@@ -15,6 +15,8 @@
 #   min_size         smallest node to report, e.g. "50M" (default 50M)
 #   older_than_days  only if nothing inside changed for this long
 #   sibling          only if this file exists next to the match (e.g. Cargo.toml)
+#   older_version    only if a sibling is a newer version of the same thing
+#                    (`tool-1.2` next to `tool-1.10`); the newest never matches
 #   from             only files recorded as downloaded from these domains
 #   fallback         generic catch-all: tried after all specific rules
 #   category         cache | logs | regenerable | app_managed | installer | developer | user_data | system
@@ -43,6 +45,112 @@ safety = "safe"
 action = "trash"
 why = "Compiled artifacts for a Rust project you haven't built in a month. `cargo build` regenerates them."
 how = "Run `cargo clean` in the project, or move target/ to the Trash."
+
+[[rule]]
+id = "rust-old-toolchains"
+title = "Older Rust toolchains"
+match = ["~/.rustup/toolchains/*"]
+kind = "dir"
+older_version = true
+min_size = "200M"
+category = "developer"
+safety = "review"
+action = "in_app"
+why = "Rust toolchains installed by rustup next to a newer one of the same kind: an older pinned version (`1.70.0` next to `1.80.0`) or an older dated nightly. Projects with a `rust-toolchain.toml` may still ask for them."
+how = "Run `rustup toolchain list`, then `rustup toolchain uninstall <name>` for ones no project needs. rustup installs a pinned toolchain again if a project asks for it."
+
+[[rule]]
+id = "rust-docs"
+title = "Rust offline documentation"
+match = ["~/.rustup/toolchains/*/share/doc/rust"]
+min_size = "200M"
+category = "developer"
+safety = "safe"
+action = "in_app"
+why = "The offline copy of the Rust docs (`rustup doc`), installed with every toolchain by rustup's default profile. The same docs are online at doc.rust-lang.org."
+how = "Run `rustup component remove rust-docs` (add `--toolchain <name>` for other toolchains). Don't delete the folder by hand: rustup keeps track of its components."
+prevent = "Run `rustup set profile minimal` so toolchains installed later leave the docs out."
+
+[[rule]]
+id = "old-language-runtimes"
+title = "Older language versions (nvm, pyenv, rbenv)"
+match = ["~/.nvm/versions/node/*", "~/.pyenv/versions/*", "~/.rbenv/versions/*"]
+kind = "dir"
+older_version = true
+min_size = "50M"
+category = "developer"
+safety = "review"
+action = "in_app"
+why = "Node, Python or Ruby versions installed next to a newer one. Some projects may still need an older version, and pyenv-virtualenv keeps virtualenvs inside the Python version they were made from."
+how = "Remove versions no project uses with `nvm uninstall <version>`, `pyenv uninstall <version>` or `rbenv uninstall <version>`. For Python, check `pyenv virtualenvs` first: uninstalling a version deletes the virtualenvs made from it."
+
+[[rule]]
+id = "gradle-old-wrappers"
+title = "Older Gradle distributions"
+match = ["~/.gradle/wrapper/dists/*"]
+kind = "dir"
+older_version = true
+min_size = "50M"
+category = "developer"
+safety = "caution"
+action = "trash"
+why = "Gradle versions downloaded by projects' Gradle wrapper. A project that still uses an older one downloads it again on its next build, which needs a network connection."
+how = "Check which version your projects' `gradle/wrapper/gradle-wrapper.properties` ask for, then move versions none of them use to the Trash."
+
+[[rule]]
+id = "editor-old-extensions"
+title = "Old editor extension versions"
+match = ["~/.vscode/extensions/*", "~/.vscode-insiders/extensions/*", "~/.cursor/extensions/*", "~/.windsurf/extensions/*"]
+kind = "dir"
+older_version = true
+min_size = "20M"
+category = "app_managed"
+safety = "caution"
+action = "trash"
+why = "VS Code and editors based on it install each extension update next to the old version and remove the old one later, which doesn't always happen."
+how = "Quit the editor, then move versions older than the newest to the Trash."
+
+[[rule]]
+id = "jetbrains-old-versions"
+title = "Settings and data of older JetBrains IDE versions"
+match = [
+  "~/Library/Application Support/JetBrains/*",
+  "~/.config/JetBrains/*",
+  "~/.local/share/JetBrains/*",
+]
+kind = "dir"
+older_version = true
+min_size = "50M"
+category = "app_managed"
+safety = "caution"
+action = "in_app"
+why = "Each IDE release (e.g. IntelliJIdea2024.1, PyCharm2024.2) gets its own folders for settings, plugins and data; older ones stay after an upgrade. (Their caches and logs are listed with other app caches.)"
+how = "In the IDE, use Help → Delete Leftover IDE Directories, or move the older version's folders to the Trash with every JetBrains IDE closed."
+
+[[rule]]
+id = "claude-code-old-versions"
+title = "Old Claude Code versions"
+match = ["~/.local/share/claude/versions/*"]
+older_version = true
+min_size = "10M"
+category = "developer"
+safety = "caution"
+action = "trash"
+why = "Claude Code's installer downloads each update next to the previous versions."
+how = "Close running Claude Code sessions, then move versions older than the newest to the Trash."
+
+[[rule]]
+id = "claude-code-transcripts"
+title = "Claude Code conversation history"
+match = ["~/.claude/projects/*/*.jsonl"]
+kind = "file"
+min_size = "10M"
+category = "user_data"
+safety = "review"
+action = "trash"
+why = "Transcripts of Claude Code sessions, one file per session, kept so conversations can be resumed (`claude --resume`). Claude Code deletes old ones after a retention period."
+how = "Move transcripts of sessions you won't resume to the Trash. Keep each project's `memory` folder: it holds Claude's saved notes about the project, not transcripts."
+prevent = "Set `cleanupPeriodDays` in `~/.claude/settings.json` (the default is 30 days)."
 
 [[rule]]
 id = "node-modules"

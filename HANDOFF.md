@@ -7,21 +7,38 @@ what's next.
 
 ## Next session: start here
 
-**Phase 5: the optional local model** (plan at the end of this file). Before
-building, settle the open decisions with the user. Give a recommendation; they
-like being shown real cases from their own disk before a policy is set.
-1. **Back end.** The plan said Ollama first. New fact: the user's Mac is an
-   **M4 with 16 GB on macOS 26.6** and **Ollama isn't installed**. Apple's
-   on-device Foundation Models (macOS 26+, Apple Intelligence on) need no
-   download, which suits a space-saving app; the catch is a Swift bridge and
-   Mac-only. Ollama works on Linux servers too but needs an install plus a
-   ~2 GB model. Probably both behind the `Explainer` trait: say which first.
-2. **Privacy:** may child *names* of a folder be sent (only ever on-device /
-   localhost; never file contents)?
-3. **Default model** (if Ollama).
-Then: milestone 1 (trait + client + JSON validation + cache + mock), and
-milestone 3's offline evaluation against folders the rules already recognise,
-**before any UI**. Show the user the eval results on their own disk.
+**Phase 5: the optional local model.** Decisions settled with the user on
+2026-11-29, after looking at what their own disk leaves unrecognised:
+1. **Generic, not tuned to one disk.** The program must work on anyone's Mac or
+   Linux machine. The user's disk is a test sample: every rule describes a
+   standard layout of an app or tool, never someone's own folder names.
+2. **Back end: Apple's on-device Foundation Models first**, behind the
+   `Explainer` trait, Ollama second (for Linux servers). The SDK in the
+   Command Line Tools already ships `FoundationModels.framework` (Swift 6.2),
+   so a small Swift helper (`diskwise-explain-apple`, JSON on stdin/stdout)
+   builds without Xcode. Apple Intelligence must be on: the helper has to
+   report "unavailable" cleanly.
+3. **What is ever sent to a model, by location:** only folders under
+   `~/Library`, hidden dot-folders in a home folder, and system/app-support
+   paths. **Never** people's own folders (anything else in a home folder),
+   **never** the inside of an `.app` bundle (the answer is always "part of the
+   app"). For allowed folders, path (`~`-shortened), size, age and the names
+   of the ~10 largest children may be sent; never file contents.
+4. **Skip folders a rule recognises but chose not to suggest** (e.g. a fresh
+   `target/`: `rust-target` needs 30 days of quiet). Only folders no rule's
+   *pattern* matches are "unrecognised".
+
+Done first (2026-11-29, before any model code): **rules filling the gaps the
+unrecognised list showed**, all generic (see "Rules gap-fill" below). On the
+user's disk they took claimed space from 38.8 GB to 54.8 GB and left **8
+folders** for the model (Chrome profile site data, Claude app data, Group
+Containers, Adobe Reader/Desktop Common support files, rustup's extra
+cross-compile targets, `/Applications/Utilities` Adobe helpers).
+
+Next: milestone 1 (trait + Apple helper + JSON validation + cache + mock),
+candidate selection with the rules in 3 and 4, then milestone 3's offline
+evaluation against folders the rules already recognise, **before any UI**.
+Show the user the eval results on their own disk.
 
 Already in place for it: `Settings::llm { enabled, model }` (off; the TUI
 Settings row and the desktop toggle are greyed "coming next": wire them up),
@@ -35,12 +52,43 @@ was never installed on their Mac: it's a system change), then granting Full
 Disk Access to the program it names; the chart's hover (headless previews
 can't hover).
 
+### Rules gap-fill (2026-11-29)
+
+- New condition **`older_version`**: matches only when a sibling has the same
+  name apart from a higher version number (`rules::split_version` picks the
+  last dotted number, else the last number, so `-arm64` isn't a version).
+  Needs the parent's children, so matching goes through
+  `RuleSet::rule_for_among` (`rule_for_at` passes none, so the condition never
+  matches there). Links (`Current → 158.0`) never count as versions.
+- A rule claims a parent before its children are looked at, so **don't add an
+  "all apps" rule**: it would hide old versions inside bundles. App internals
+  are kept from the model by candidate selection instead (decision 3).
+- New rules: macOS `browser-old-versions` (Chromium framework versions inside
+  the app; in-app, never delete inside a bundle), `browser-site-caches`
+  (Chromium-family profile caches; the old Electron rule only reached one
+  level deep), `adobe-ai-models`, `adobe-uxp-old-extensions`,
+  `claude-desktop-claude-code`, `sleep-and-swap`, `macos-downloadable-assets`,
+  `unified-log`, `apple-app-containers` (fallback, info), aerials container
+  added to `wallpaper-aerials`. Linux `browser-site-caches-linux`. Common
+  `rust-old-toolchains`, `rust-docs`, `old-language-runtimes`
+  (nvm/pyenv/rbenv), `gradle-old-wrappers`, `editor-old-extensions`,
+  `jetbrains-old-versions`, `claude-code-old-versions`,
+  `claude-code-transcripts` (one `.jsonl` at a time: each project's `memory/`
+  folder must never be part of it).
+- Code review (9th) fixed: transcripts rule took memory folders along; a newer
+  sibling only counts if it's at least half the size (not still downloading)
+  and changed no earlier than the older one (else the older is the one in
+  use); trailing zeros ignored (`1.75` = `1.75.0`); dated nightlies are
+  versions; pyenv text warns that uninstalling deletes its virtualenvs; Gradle
+  dists are caution. Known limit: the `apple-app-containers` catch-all hides
+  rules for paths deeper inside an Apple container (comment in macos.toml).
+
 ## Where things stand
 
 | Phase | What | State |
 |---|---|---|
 | 1 | Scanner + JSON snapshots + system probes | done |
-| 2 | Rules engine + `diskwise suggest` (41 rules: common/macOS/Linux) | done |
+| 2 | Rules engine + `diskwise suggest` (74 rules: common/macOS/Linux) | done |
 | — | Linux support (CI on Ubuntu + macOS) | done |
 | 3a | Terminal UI `diskwise tui` | done |
 | 3b | Desktop app (Tauri 2), `crates/diskwise-app` | first version done |

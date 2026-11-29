@@ -168,3 +168,15 @@ safety = "safe"
 action = "trash"
 why = "The per-user cache folder (XDG). Apps rebuild what they need."
 how = "Close the app, then delete the folder."
+
+[[rule]]
+id = "browser-site-caches-linux"
+title = "Browser site caches"
+match = [
+  "~/.config/{google-chrome,google-chrome-beta,chromium,BraveSoftware/Brave-Browser,microsoft-edge,vivaldi}/*/{Service Worker/CacheStorage,Code Cache,GPUCache}",
+]
+category = "cache"
+safety = "caution"
+action = "trash"
+why = "Copies of sites and web apps a browser profile keeps for speed and offline use (Service Worker caches, compiled scripts). Sites download them again when visited."
+how = "Quit the browser first, then move the folder to the Trash. Web apps you use offline need to be opened online once to work offline again."

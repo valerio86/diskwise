@@ -160,7 +160,7 @@ fn walk(
         let child_path = join(path, &child.name);
         // Rules match the path users see; disk checks need where it really is.
         let fs_path = snap.real_path(&child_path);
-        match rules.rule_for_at(&child_path, &fs_path, child, now) {
+        match rules.rule_for_among(&child_path, &fs_path, child, &node.children, now) {
             Some((idx, rule)) => {
                 let source = if child.kind == NodeKind::File {
                     download_hosts(Path::new(&fs_path)).into_iter().next()

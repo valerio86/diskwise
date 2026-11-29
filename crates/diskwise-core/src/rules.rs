@@ -114,6 +114,10 @@ pub struct RuleDef {
     pub min_size: Option<String>,
     pub older_than_days: Option<u32>,
     pub sibling: Option<String>,
+    /// Only if a sibling is a newer version of the same thing: `tool-1.2` next
+    /// to `tool-1.10`, `157.0.1` next to `158.0.2`. The newest is never matched.
+    #[serde(default)]
+    pub older_version: bool,
     /// Only files the OS recorded as downloaded from one of these domains (or subdomains).
     #[serde(default)]
     pub from: Vec<String>,
@@ -252,6 +256,20 @@ impl RuleSet {
         node: &Node,
         now: i64,
     ) -> Option<(usize, &Rule)> {
+        self.rule_for_among(path, fs_path, node, &[], now)
+    }
+
+    /// Like `rule_for_at`, with the node's `siblings` (its parent's children,
+    /// the node itself included) for conditions that compare names
+    /// (`older_version`). Without them those conditions never match.
+    pub fn rule_for_among(
+        &self,
+        path: &str,
+        fs_path: &str,
+        node: &Node,
+        siblings: &[Node],
+        now: i64,
+    ) -> Option<(usize, &Rule)> {
         let mut candidates: Vec<usize> = self
             .include
             .matches(path)
@@ -263,12 +281,12 @@ impl RuleSet {
         candidates
             .into_iter()
             .map(|i| (i, &self.rules[i]))
-            .find(|(_, r)| r.accepts(path, fs_path, node, now))
+            .find(|(_, r)| r.accepts(path, fs_path, node, siblings, now))
     }
 }
 
 impl Rule {
-    fn accepts(&self, path: &str, fs_path: &str, node: &Node, now: i64) -> bool {
+    fn accepts(&self, path: &str, fs_path: &str, node: &Node, siblings: &[Node], now: i64) -> bool {
         let kind_ok = match self.def.kind {
             KindFilter::Any => true,
             KindFilter::Dir => node.kind == NodeKind::Dir,
@@ -286,6 +304,7 @@ impl Rule {
                     .parent()
                     .is_some_and(|dir| dir.join(s).exists())
             })
+            && (!self.def.older_version || has_newer_version(node, siblings))
             && (self.def.from.is_empty() || self.downloaded_from_listed_domain(fs_path))
     }
 
@@ -294,6 +313,81 @@ impl Rule {
             .iter()
             .any(|h| self.def.from.iter().any(|d| host_matches(h, d)))
     }
+}
+
+/// Splits a name at its version number: the last run of digits and dots that
+/// has a dot in it, else the last date (`2024-09-01`), else the last run of
+/// digits. Trailing zeros are dropped so `1.75` and `1.75.0` are the same.
+/// `com.app.ext-10.3.1` → (`com.app.ext-`, `[10, 3, 1]`, ``),
+/// `ext-2024.2.1-darwin-arm64` → (`ext-`, `[2024, 2, 1]`, `-darwin-arm64`),
+/// `nightly-2024-09-01-aarch64` → (`nightly-`, `[2024, 9, 1]`, `-aarch64`).
+/// `None` without a number.
+fn split_version(name: &str) -> Option<(&str, Vec<u64>, &str)> {
+    let b = name.as_bytes();
+    let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+    // (start, end, separator, priority): higher priority wins, then the later run.
+    let mut runs: Vec<(usize, usize, char, u8)> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if !digit(i) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        if (0..4).all(|k| digit(start + k))
+            && !digit(start + 4)
+            && b.get(start + 4) == Some(&b'-')
+            && digit(start + 5)
+            && digit(start + 6)
+            && b.get(start + 7) == Some(&b'-')
+            && digit(start + 8)
+            && digit(start + 9)
+            && !digit(start + 10)
+        {
+            runs.push((start, start + 10, '-', 1));
+            i = start + 10;
+            continue;
+        }
+        while i < b.len() && (digit(i) || b[i] == b'.') {
+            i += 1;
+        }
+        let mut end = i;
+        while b[end - 1] == b'.' {
+            end -= 1;
+        }
+        let dotted = name[start..end].contains('.');
+        runs.push((start, end, '.', if dotted { 2 } else { 0 }));
+    }
+    let mut order: Vec<_> = runs.iter().enumerate().collect();
+    order.sort_by_key(|(idx, r)| std::cmp::Reverse((r.3, *idx)));
+    order.into_iter().find_map(|(_, &(start, end, sep, _))| {
+        let mut version = name[start..end]
+            .split(sep)
+            .map(|p| p.parse().ok())
+            .collect::<Option<Vec<u64>>>()?;
+        while version.len() > 1 && version.last() == Some(&0) {
+            version.pop();
+        }
+        Some((&name[..start], version, &name[end..]))
+    })
+}
+
+/// Whether a sibling of `node` has the same name apart from a higher version,
+/// and looks like the copy now in use: at least half the size (not an update
+/// still downloading) and changed no earlier than `node` (if the older copy
+/// was used more recently, it's probably the one in use). Links and the
+/// "(smaller items)" rest don't count: `Current → 158.0` is a pointer.
+fn has_newer_version(node: &Node, siblings: &[Node]) -> bool {
+    let Some((stem, version, tail)) = split_version(&node.name) else {
+        return false;
+    };
+    siblings
+        .iter()
+        .filter(|s| !matches!(s.kind, NodeKind::Link | NodeKind::Rest) && s.kind == node.kind)
+        .filter(|s| s.allocated.saturating_mul(2) >= node.allocated)
+        .filter(|s| s.newest_mtime >= node.newest_mtime)
+        .filter_map(|s| split_version(&s.name))
+        .any(|(st, v, t)| st == stem && t == tail && v > version)
 }
 
 /// `~/x` means `x` in every home folder under `home_base`.
@@ -328,6 +422,198 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), n);
+    }
+
+    #[test]
+    fn version_names_split() {
+        assert_eq!(
+            split_version("com.adobe.ccx.start-10.3.1"),
+            Some(("com.adobe.ccx.start-", vec![10, 3, 1], ""))
+        );
+        assert_eq!(
+            split_version("gradle-8.5-bin"),
+            Some(("gradle-", vec![8, 5], "-bin"))
+        );
+        assert_eq!(
+            split_version("157.0.8103.79"),
+            Some(("", vec![157, 0, 8103, 79], ""))
+        );
+        assert_eq!(split_version("v18.17.0"), Some(("v", vec![18, 17], "")));
+        assert_eq!(
+            split_version("IntelliJIdea2024.1"),
+            Some(("IntelliJIdea", vec![2024, 1], ""))
+        );
+        assert_eq!(
+            split_version("ms-python.python-2024.2.1-darwin-arm64"),
+            Some(("ms-python.python-", vec![2024, 2, 1], "-darwin-arm64"))
+        );
+        assert_eq!(split_version("1.2."), Some(("", vec![1, 2], ".")));
+        assert_eq!(
+            split_version("nightly-2024-09-01-aarch64-apple-darwin"),
+            Some(("nightly-", vec![2024, 9, 1], "-aarch64-apple-darwin"))
+        );
+        // Same release, two spellings.
+        assert_eq!(split_version("1.75.0-x"), split_version("1.75-x"));
+        // A run that isn't a number falls back to an earlier one.
+        assert_eq!(
+            split_version("tool-1.2-build-3"),
+            Some(("tool-", vec![1, 2], "-build-3"))
+        );
+        assert_eq!(split_version("Current"), None);
+        assert_eq!(split_version("A"), None);
+    }
+
+    fn named(name: &str, kind: NodeKind) -> Node {
+        let mut n = Node::new(name.into(), kind);
+        n.allocated = 1 << 30;
+        n
+    }
+
+    #[test]
+    fn older_version_needs_a_newer_sibling_of_the_same_thing() {
+        let rs = RuleSet::builtin_for(&MACOS).unwrap();
+        let dir = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions";
+        let kids = vec![
+            named("157.0.8103.79", NodeKind::Dir),
+            named("158.0.8127.88", NodeKind::Dir),
+            named("158.0.8127.89", NodeKind::Dir),
+            named("Current", NodeKind::Link),
+        ];
+        let id = |n: &Node, sibs: &[Node]| {
+            let p = format!("{dir}/{}", n.name);
+            rs.rule_for_among(&p, &p, n, sibs, 0)
+                .map(|(_, r)| r.def.id.as_str())
+        };
+        assert_eq!(id(&kids[0], &kids), Some("browser-old-versions"));
+        assert_eq!(id(&kids[1], &kids), Some("browser-old-versions"));
+        // The newest is the one in use; a link to it is not a version.
+        assert_eq!(id(&kids[2], &kids), None);
+        assert_eq!(id(&kids[3], &kids), None);
+        // Without siblings the condition can't be checked, so nothing matches.
+        assert_eq!(id(&kids[0], &[]), None);
+        // An update still downloading next to the running version doesn't
+        // make the running one old, nor does a newer copy that's not in use.
+        let mut partial = kids.clone();
+        partial[2].allocated = 1 << 20;
+        assert_eq!(id(&kids[1], &partial), None);
+        let mut used = kids.clone();
+        used[1].newest_mtime = 100;
+        assert_eq!(id(&used[1], &used), None);
+        // An ordinary framework (`Versions/A`) has no version numbers.
+        let a = vec![named("A", NodeKind::Dir), named("Current", NodeKind::Link)];
+        assert_eq!(id(&a[0], &a), None);
+
+        // Different things don't make each other old; numbers compare as numbers.
+        let ext = "/Library/Application Support/Adobe/UXP/extensions";
+        let kids = vec![
+            named("com.adobe.ccx.start-9.1.1", NodeKind::Dir),
+            named("com.adobe.ccx.start-10.16.4", NodeKind::Dir),
+            named("com.adobe.other-11.0.0", NodeKind::Dir),
+        ];
+        let id = |n: &Node| {
+            let p = format!("{ext}/{}", n.name);
+            rs.rule_for_among(&p, &p, n, &kids, 0)
+                .map(|(_, r)| r.def.id.as_str())
+        };
+        assert_eq!(id(&kids[0]), Some("adobe-uxp-old-extensions"));
+        assert_eq!(id(&kids[1]), None);
+        assert_eq!(id(&kids[2]), None);
+    }
+
+    #[test]
+    fn new_generic_rules_match_standard_layouts() {
+        let mac = RuleSet::builtin_for(&MACOS).unwrap();
+        let linux = RuleSet::builtin_for(&LINUX).unwrap();
+        let big = node(NodeKind::Dir, 5 << 30, 0);
+        let id = |rs: &RuleSet, p: &str| rs.rule_for(p, &big, 0).map(|(_, r)| r.def.id.clone());
+        let cases = [
+            (
+                &mac,
+                "/Users/v/Library/Application Support/Google/Chrome/Default/Service Worker/CacheStorage",
+                "browser-site-caches",
+            ),
+            (
+                &mac,
+                "/Users/v/Library/Application Support/BraveSoftware/Brave-Browser/Profile 1/Code Cache",
+                "browser-site-caches",
+            ),
+            (
+                &linux,
+                "/home/v/.config/google-chrome/Default/Service Worker/CacheStorage",
+                "browser-site-caches-linux",
+            ),
+            (
+                &mac,
+                "/Users/v/Library/Application Support/Adobe/CameraRaw/ModelZoo/CloudDownload",
+                "adobe-ai-models",
+            ),
+            (
+                &mac,
+                "/Users/v/Library/Containers/com.apple.wallpaper.extension.aerials",
+                "wallpaper-aerials",
+            ),
+            (
+                &mac,
+                "/Users/v/Library/Containers/com.apple.mediaanalysisd",
+                "apple-app-containers",
+            ),
+            (
+                &mac,
+                "/Users/v/Library/Group Containers/group.com.apple.notes",
+                "apple-app-containers",
+            ),
+            (&mac, "/private/var/vm", "sleep-and-swap"),
+            (
+                &mac,
+                "/System/Library/AssetsV2",
+                "macos-downloadable-assets",
+            ),
+            (&mac, "/private/var/db/uuidtext", "unified-log"),
+            (
+                &mac,
+                "/Users/v/.rustup/toolchains/stable-aarch64-apple-darwin/share/doc/rust",
+                "rust-docs",
+            ),
+            (
+                &linux,
+                "/home/v/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/share/doc/rust",
+                "rust-docs",
+            ),
+        ];
+        for (rs, p, want) in cases {
+            assert_eq!(id(rs, p).as_deref(), Some(want), "{p}");
+        }
+        // Transcripts are claimed one file at a time, so a project's memory
+        // folder is never part of the finding.
+        let jsonl = node(NodeKind::File, 50 << 20, 0);
+        let t = |rs: &RuleSet, p: &str| rs.rule_for(p, &jsonl, 0).map(|(_, r)| r.def.id.clone());
+        assert_eq!(
+            t(&mac, "/Users/v/.claude/projects/-Users-v-x/abc.jsonl").as_deref(),
+            Some("claude-code-transcripts")
+        );
+        assert_eq!(
+            t(&linux, "/home/v/.claude/projects/-home-v-x/abc.jsonl").as_deref(),
+            Some("claude-code-transcripts")
+        );
+        assert_eq!(id(&mac, "/Users/v/.claude/projects"), None);
+        assert_eq!(
+            id(&mac, "/Users/v/.claude/projects/-Users-v-x/memory"),
+            None
+        );
+        // Specific Containers rules still win over the Apple catch-all.
+        assert_eq!(
+            id(
+                &mac,
+                "/Users/v/Library/Containers/com.docker.docker/Data/vms"
+            )
+            .as_deref(),
+            Some("docker-disk")
+        );
+        // Other vendors' containers are not Apple's.
+        assert_eq!(
+            id(&mac, "/Users/v/Library/Containers/com.example.app"),
+            None
+        );
     }
 
     #[test]

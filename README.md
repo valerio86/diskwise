@@ -232,7 +232,10 @@ Rules live in [`crates/diskwise-core/rules/`](crates/diskwise-core/rules/):
 `macos.toml` and `linux.toml`. They are compiled into the binary; `diskwise rules
 [--os linux]` lists them. A rule matches absolute paths with globs (`~/`
 = every home folder) plus optional conditions: `kind`, `min_size`,
-`older_than_days`, `sibling` (e.g. only `target/` next to a `Cargo.toml`). The
+`older_than_days`, `sibling` (e.g. only `target/` next to a `Cargo.toml`),
+`older_version` (only when a sibling is a newer version of the same thing, such
+as an old browser framework version or VS Code extension; the newest never
+matches). The
 first matching rule claims a path, so specific rules come before generic ones;
 catch-alls are marked `fallback = true` and tried after every specific rule.
 
