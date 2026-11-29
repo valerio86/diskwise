@@ -117,24 +117,39 @@ So `ollama::SUGGESTED` recommends qwen2.5:7b (llama as the 2 GB option).
 Common misses: `~/.cargo/registry` (not seen as cache), `/opt/homebrew`
 (app_managed), WhatsApp data called regenerable by qwen (capped at review).
 
-**Milestone 4, in progress (2026-11-29):** core `explain::run::ask_all`
-(background loop: connect, cache, ask, save each answer, stop when the
-listener goes away) + TUI done: unrecognised folders under an
-"Unrecognised folders" heading at the end of Suggestions (`app/ai.rs`),
-detail pane = what it may be / probably owner / confidence + fixed
-`NOT_A_SUGGESTION` + what was sent; no Trash on guess rows; ⏎ reveals in
-Browse; Settings "Explain unknown folders" cycles off/auto/Apple/Ollama.
-**Next: the desktop app** (not started): Session gets `ai_generation` +
-an AiView; main.rs `check_ai` like `check_dupes` (thread running
-`ask_all`, emitting an `ai` event per update, ignoring stale
-generations), called after a scan and when `set_settings` changes `llm`
-(add `llm` to `Changed`); an `ai_view` command; app.js: an
-"Unrecognised folders · guesses, not suggestions" group in Suggestions,
-a detail panel with no Trash button, and the Local model row (toggle +
-backend select) replacing the greyed placeholder. Then: export for AI
-analysis, Linux desktop package. Install mockup (5 screens incl. a
-proposed Full Disk Access first-run screen):
-https://claude.ai/artifact/J4gp74R3yKp5uUJAyGJFyP
+**Milestone 4 done (2026-11-29):** core `explain::run::ask_all` (background
+loop shared by both apps: connect, cache, ask, save each answer, stop when
+nobody listens). TUI: `app/ai.rs`, "Unrecognised folders" heading at the
+end of Suggestions, detail = probably owner / what it may be / confidence +
+fixed `NOT_A_SUGGESTION` + what was sent; no Trash on guesses, ⏎ reveals in
+Browse; Settings row cycles off/auto/Apple/Ollama. Desktop:
+`session/ai.rs` (AiView, `ai_generation` so stale runs are ignored),
+`check_ai` in main.rs (after a scan, and when `Changed::llm`), `ai_view`
+command + `ai` event; app.js `guessGroup`/`renderGuessDetail` (ids
+`ai:<n>`, never a finding's, so no Trash path), Settings toggle + model
+select. Preview: `dev/preview.sh x 'ai=done|asking|unavailable&guess=1'`,
+`'settings=bottom'`.
+
+Twelfth review fixed: generations carried across sessions on rescan
+(`carry_generations`, dupes too), Apple ignores a saved Ollama model (the
+CLI refuses `--backend apple --model`), arrow keys reach guesses
+(`rowOrder`), the cache is merged on disk before each save, the Model
+select is really disabled when off, "connecting" only before a model
+answers, TUI shows "Not asked" after the model goes away.
+
+**Export for AI analysis done:** `explain/export.rs` + `diskwise explain
+--export f.md / --import answer.json`: same payloads with a stable `id`
+(hash of the path), a note for the person at the top, the instructions and
+schema; import matches by id (never position), reports unknown/duplicate
+ids, and runs `parse_reply` (deletion advice refused). Round trip tested
+with qwen2.5:7b via `ollama run`.
+
+Install mockup (5 screens incl. a proposed Full Disk Access first-run
+screen): https://claude.ai/artifact/J4gp74R3yKp5uUJAyGJFyP
+
+**Next:** a Linux desktop package (AppImage/deb via `cargo tauri build` on
+an Ubuntu runner with WebKitGTK), and the first-run Full Disk Access screen
+from the mockup if the user wants it.
 
 **Agreed ideas for phase 5 (2026-11-29, user):**
 - **"Export for AI analysis"** as an explicit feature: a Markdown file with

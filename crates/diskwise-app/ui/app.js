@@ -27,6 +27,7 @@ const state = {
   dupe: null, // id of the duplicate group shown
   overtime: null, // the Over time section's data (see refreshOverTime)
   ot: null, // key of the item shown there: "g:path", "v:id" or "c:path"
+  ai: null, // unrecognised folders and the local model's guesses (see refreshAi)
   highlight: null, // id of the suggestion shown on the map
   mode: "map",
 };
@@ -241,6 +242,11 @@ $("tab-overtime").addEventListener("click", () => setTab("overtime"));
 function inOrder() {
   return LEVELS.flatMap((k) => state.summary.findings.filter((f) => f.safety === k).map((f) => f.id));
 }
+/** Every row of the Suggestions list in order: suggestions, then guesses. */
+function rowOrder() {
+  const shown = state.ai && !["off", "nothing"].includes(state.ai.state);
+  return [...inOrder(), ...(shown ? state.ai.rows.map((_, i) => guessId(i)) : [])];
+}
 function firstInOrder() {
   return inOrder()[0] ?? null;
 }
@@ -294,9 +300,116 @@ function renderSuggestions() {
         ),
       );
     }),
+    guessGroup(),
   );
   renderSuggestionDetail();
 }
+
+// ── Unrecognised folders: a local model's guesses, never suggestions ──────
+
+/** A guess row's id: never a finding's, so it can't reach a Trash button. */
+const guessId = (i) => `ai:${i}`;
+function guessAt(id) {
+  if (typeof id !== "string" || !id.startsWith("ai:")) return null;
+  return state.ai?.rows[Number(id.slice(3))] ?? null;
+}
+
+function aiStatus(ai) {
+  const model = ai.model ?? "local model";
+  if (ai.state === "asking") {
+    if (ai.model === null) return "Connecting to the local model…";
+    return ai.current === null ? `Asking the ${model}…` : `Asking the ${model}: ${ai.current + 1} of ${ai.rows.length}…`;
+  }
+  if (ai.state === "unavailable") return `No local model available. ${ai.reason ?? ""}`;
+  return `Guesses by the ${model}, on this computer. Not suggestions.`;
+}
+
+function guessGroup() {
+  const ai = state.ai;
+  if (!ai || ai.state === "off" || ai.state === "nothing") return null;
+  if (!ai.rows.length && ai.state !== "unavailable") return null;
+  return h(
+    "section",
+    { class: "sg-group sg-guesses" },
+    h("h2", {}, h("span", { class: "guess-mark", "aria-hidden": "true" }, "○"), "Unrecognised folders"),
+    h("p", { class: "sg-guess-status" }, aiStatus(ai)),
+    ai.rows.map((r, i) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: "sg-row",
+          "data-id": guessId(i),
+          "aria-current": guessId(i) === state.current ? "true" : null,
+          onclick: () => showSuggestion(guessId(i)),
+        },
+        h("span", { class: "sg-title" }, r.guess ? `Probably ${r.guess.owner}` : r.shown.split("/").pop()),
+        h("span", { class: "sg-size" }, bytes(r.bytes)),
+        h(
+          "span",
+          { class: "sg-explains" },
+          `${r.shown} · ${r.guess ? "AI guess" : r.error ? "no answer" : ai.current === i ? "asking…" : ai.state === "unavailable" ? "not asked" : "waiting"}`,
+        ),
+      ),
+    ),
+  );
+}
+
+function renderGuessDetail(pane, r) {
+  const ai = state.ai;
+  const model = ai.model ?? "local model";
+  fill(
+    pane,
+    h(
+      "header",
+      { class: "sd-head" },
+      h("p", { class: "sd-level" }, h("span", { class: "guess-mark", "aria-hidden": "true" }, "○"), "AI guess", h("span", { class: "sd-meta" }, "Unrecognised folder · not checked")),
+      h("h1", {}, r.guess ? `Probably ${r.guess.owner}` : r.shown),
+      h("p", { class: "sd-size" }, `${bytes(r.bytes)} · ${r.path}`),
+    ),
+    r.guess
+      ? h(
+          "section",
+          { class: "sd-block" },
+          h("h2", {}, "What it may be"),
+          h("p", {}, r.guess.what),
+          h("p", { class: "sd-note" }, `Guessed by the ${model} on this computer, which says ${r.guess.confidence} confidence.`),
+        )
+      : h("p", { class: "sd-why" }, r.error ? `The ${model} gave no usable answer: ${r.error}` : ai.state === "unavailable" ? ai.reason : `Asking the ${model}…`),
+    h("p", { class: "warning" }, ai.not_a_suggestion),
+    h(
+      "section",
+      { class: "sd-block" },
+      h("h2", {}, "What the model was told"),
+      h("p", { class: "sd-note" }, "Only this, and only on this computer: never the contents of any file."),
+      h(
+        "ul",
+        { class: "sd-sent-list" },
+        h("li", {}, h("span", { class: "k" }, "Folder"), r.sent.path),
+        h("li", {}, h("span", { class: "k" }, "Size"), r.sent.size),
+        h("li", {}, h("span", { class: "k" }, "Last changed"), r.sent.last_changed),
+        r.sent.largest_items.length
+          ? h("li", {}, h("span", { class: "k" }, "Largest items"), r.sent.largest_items.map((i) => `${i.name}${i.kind === "folder" ? "/" : ""} (${i.size})`).join(", "))
+          : null,
+      ),
+      h("details", { class: "sd-raw" }, h("summary", {}, "Exactly as sent"), h("pre", { class: "sd-sent" }, JSON.stringify(r.sent, null, 2))),
+    ),
+    h("div", { class: "actions" }, h("button", { type: "button", class: "btn primary", onclick: () => showPathOnMap(r.path) }, "Show on map")),
+  );
+  pane.scrollTop = 0;
+}
+
+async function refreshAi() {
+  try {
+    state.ai = await invoke("ai_view");
+  } catch {
+    return;
+  }
+  // A guess that's gone (the model turned off, a rescan) leaves the detail.
+  if (state.current?.startsWith?.("ai:") && !guessAt(state.current)) state.current = firstInOrder();
+  if (state.summary) renderSuggestions();
+}
+listening.push(listen("ai", () => refreshAi()));
 
 function showSuggestion(id) {
   state.current = id;
@@ -309,6 +422,8 @@ function showSuggestion(id) {
 
 function renderSuggestionDetail() {
   const pane = $("sg-detail");
+  const guess = guessAt(state.current);
+  if (guess) return renderGuessDetail(pane, guess);
   const f = state.current !== null ? finding(state.current) : null;
   if (!f) {
     fill(pane, h("p", { class: "empty" }, "No suggestions: nothing diskwise recognises takes up notable space."));
@@ -1633,10 +1748,10 @@ function renderSettings(v) {
     h("div", { class: "st-row", "aria-disabled": disabled ? "true" : null }, h("label", { class: "st-label" }, label), control, help ? h("p", { class: "st-help" }, help) : null, extra);
   const toggle = (on, onchange, disabled = false) =>
     h("input", { type: "checkbox", role: "switch", checked: on ? true : null, disabled: disabled ? true : null, onchange: (e) => onchange(e.target.checked) });
-  const choose = (value, options, onchange) =>
+  const choose = (value, options, onchange, disabled = false) =>
     h(
       "select",
-      { onchange: (e) => onchange(options[e.target.selectedIndex][1]) },
+      { disabled: disabled ? true : null, onchange: (e) => onchange(options[e.target.selectedIndex][1]) },
       options.map(([label, val]) => h("option", { selected: JSON.stringify(val) === JSON.stringify(value) ? true : null }, label)),
     );
   const steps = (value, list, unit) => {
@@ -1730,10 +1845,24 @@ function renderSettings(v) {
       "Local model",
       row(
         "Explain folders no rule recognises",
-        toggle(false, () => {}, true),
-        "A small model on this computer, never in the cloud. Optional and off by default, since a model of a couple of GB in a space-saving app needs a good reason. Coming in the next version.",
+        toggle(s.llm.enabled, (on) => changeSetting(v, (n) => (n.llm.enabled = on))),
+        "Asks a model on this computer, never in the cloud, what big folders no rule recognises might be. Its guesses are listed under Suggestions, never as suggestions: nothing can be done from them. Only app and system folders are described (their path, size and the names of their largest items), never your own files or anything's contents.",
+      ),
+      row(
+        "Model",
+        choose(
+          s.llm.backend,
+          [
+            ["Automatic: Apple's if this Mac has it, else Ollama", "auto"],
+            ["Apple's on-device model (Apple Intelligence)", "apple"],
+            ["Ollama", "ollama"],
+          ],
+          (b) => changeSetting(v, (n) => (n.llm.backend = b)),
+          !s.llm.enabled,
+        ),
+        "Apple's model needs macOS 26 with Apple Intelligence on. Ollama (ollama.com) works anywhere: install it, then download a model, e.g. qwen2.5:7b.",
         null,
-        true,
+        !s.llm.enabled,
       ),
     ),
     group(
@@ -1817,7 +1946,7 @@ document.addEventListener("keydown", (e) => {
   if (state.tab === "suggestions") {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      const order = inOrder();
+      const order = rowOrder();
       const i = order.indexOf(state.current);
       const next = order[Math.max(0, Math.min(order.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
       if (next !== undefined) {

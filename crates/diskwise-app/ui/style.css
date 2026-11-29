@@ -618,3 +618,18 @@ dialog p { margin: 8px 0; white-space: pre-line; }
   .pulse { animation: none; }
   .tile { transition: none; }
 }
+
+/* Unrecognised folders: a local model's guesses. Kept visibly apart from the
+   suggestions (no safety colour, no bar) and never actionable. */
+.sg-guesses { border-top: 1px dashed var(--line); padding-top: 10px; }
+.guess-mark { color: var(--accent); font-weight: 700; }
+.sg-guess-status { margin: 0 0 6px; font-size: 12px; color: var(--text-2); }
+.sg-guesses .sg-row { grid-template-rows: auto auto; row-gap: 2px; }
+.sg-guesses .sg-explains { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
+.sg-detail .warning { background: color-mix(in oklab, var(--caution) 18%, var(--panel)); border-radius: 8px; padding: 9px 11px; margin: 0 0 18px; font-size: 14px; }
+.sd-note { font-size: 12px; color: var(--text-2); margin-top: 4px !important; }
+.sd-sent { font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; background: var(--panel-2); border-radius: 8px; padding: 10px 12px; margin: 6px 0 0; overflow-x: auto; white-space: pre; }
+.sd-sent-list { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; display: grid; gap: 4px; }
+.sd-sent-list .k { display: inline-block; min-width: 110px; color: var(--text-2); }
+.sd-raw { margin-top: 8px; font-size: 12px; color: var(--text-2); }
+.sd-raw summary { cursor: pointer; }

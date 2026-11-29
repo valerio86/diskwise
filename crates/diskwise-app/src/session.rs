@@ -8,6 +8,7 @@ use diskwise_core::rules::{Action, Category, Safety};
 use diskwise_core::{Finding, NodeKind, RuleSet, Snapshot, analyze, human_bytes};
 use serde::Serialize;
 
+pub mod ai;
 pub mod dupes;
 pub mod overtime;
 pub mod settings;
@@ -47,6 +48,10 @@ pub struct Session {
     pub settings: diskwise_core::settings::Settings,
     settings_path: Option<std::path::PathBuf>,
     settings_problem: Option<String>,
+    // ── Unrecognised folders (local model) ──
+    /// Bumped by every start, so updates from an older run are ignored.
+    ai_generation: u64,
+    ai: ai::AiView,
 }
 
 #[derive(Serialize)]
@@ -207,6 +212,8 @@ impl Session {
             settings: Default::default(),
             settings_path: None,
             settings_problem: None,
+            ai_generation: 0,
+            ai: Default::default(),
         };
         if let Some(path) = settings::settings_location() {
             match diskwise_core::settings::Settings::load(&path) {
@@ -228,6 +235,14 @@ impl Session {
         }
         s.reanalyze();
         s
+    }
+
+    /// Continue the background-check counters of the session this one
+    /// replaces, so a check still running for the old scan is recognised as
+    /// stale instead of matching the new scan's first check.
+    pub fn carry_generations(&mut self, old: &Session) {
+        self.dupe_generation = self.dupe_generation.max(old.dupe_generation);
+        self.ai_generation = self.ai_generation.max(old.ai_generation);
     }
 
     /// Recompute findings from the (possibly updated) tree. Cheap: milliseconds.

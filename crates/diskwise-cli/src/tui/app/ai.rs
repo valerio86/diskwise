@@ -165,9 +165,10 @@ impl App {
     pub fn ai_heading(&self) -> (String, String) {
         let model = self.ai_model.as_deref().unwrap_or("local model");
         let status = match &self.ai_state {
-            AiState::Asking { current, .. } => match current {
-                Some(i) => format!("asking the {model}: {} of {}…", i + 1, self.ai_rows.len()),
-                None => "connecting to the local model…".into(),
+            AiState::Asking { current, .. } => match (current, &self.ai_model) {
+                (_, None) => "connecting to the local model…".into(),
+                (Some(i), _) => format!("asking the {model}: {} of {}…", i + 1, self.ai_rows.len()),
+                (None, _) => format!("asking the {model}…"),
             },
             AiState::Unavailable(_) => "no local model available (see Details)".into(),
             _ => format!("guesses by the {model}, not suggestions"),

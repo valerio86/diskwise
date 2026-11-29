@@ -407,9 +407,4 @@ fn backend_names_and_model_choice() {
     assert_eq!(b, Backend::Ollama);
     assert_eq!(serde_json::to_string(&Backend::Auto).unwrap(), "\"auto\"");
     assert!(serde_json::from_str::<Backend>("\"gpt\"").is_err());
-    // Apple's model can't be given a model name.
-    assert!(matches!(
-        connect(Backend::Apple, Some("llama3.2:3b")),
-        Err(Error::Unavailable(m)) if m.contains("no choice of model")
-    ));
 }

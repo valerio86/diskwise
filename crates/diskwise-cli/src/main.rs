@@ -107,6 +107,15 @@ enum Command {
         /// the rules'. Nothing is cached.
         #[arg(long, conflicts_with_all = ["fresh", "snippets"])]
         eval: bool,
+        /// Write the folders to a Markdown file for a model or agent of your
+        /// choice (it may leave this machine: read it first), instead of
+        /// asking a local model.
+        #[arg(long, value_name = "FILE.md", conflicts_with_all = ["eval", "dry_run", "fresh", "import"])]
+        export: Option<PathBuf>,
+        /// Read that model's answer (the JSON it replied with) and check it
+        /// like a local model's.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["eval", "dry_run", "fresh"])]
+        import: Option<PathBuf>,
         /// Which local model: `auto` (Apple's on-device model if this Mac has
         /// it, else Ollama), `apple` or `ollama` (default: as in the settings, auto).
         #[arg(long)]
@@ -365,10 +374,17 @@ fn main() -> Result<()> {
             fresh,
             snippets,
             eval,
+            export,
+            import,
             backend,
             model,
             json,
         } => {
+            if backend == Some(diskwise_core::explain::Backend::Apple) && model.is_some() {
+                anyhow::bail!(
+                    "Apple's on-device model has no choice of model: leave out --model, or use --backend ollama"
+                );
+            }
             let llm = load_settings().llm;
             let choice = ModelChoice {
                 backend: backend.unwrap_or(llm.backend),
@@ -391,7 +407,17 @@ fn main() -> Result<()> {
             if let Some(m) = min_size {
                 opts.min_bytes = m;
             }
-            if eval {
+            if export.is_some() || import.is_some() {
+                run_transfer(
+                    &snap,
+                    rules.as_deref(),
+                    &opts,
+                    export.as_deref(),
+                    import.as_deref(),
+                    snippets,
+                    json,
+                )?;
+            } else if eval {
                 run_eval(
                     &snap,
                     rules.as_deref(),
@@ -989,6 +1015,98 @@ struct ExplainFlags {
     fresh: bool,
     snippets: bool,
     json: bool,
+}
+
+/// `diskwise explain --export / --import`: the folders as a file for any
+/// model, and its answers back in, checked like a local model's.
+fn run_transfer(
+    snap: &Snapshot,
+    rules: Option<&Path>,
+    opts: &diskwise_core::explain::Options,
+    export: Option<&Path>,
+    import: Option<&Path>,
+    snippets: bool,
+    json: bool,
+) -> Result<()> {
+    use diskwise_core::explain::{self, export as ex};
+
+    let ruleset = load_rules(snap.platform(), rules)?;
+    let findings = diskwise_core::analyze(snap, &ruleset, now());
+    let reqs = explain::candidates(snap, &ruleset, &findings, opts);
+    if let Some(file) = export {
+        if reqs.is_empty() {
+            anyhow::bail!(
+                "nothing to export: no app or system folder with {} or more that the rules don't recognise",
+                human_bytes(opts.min_bytes)
+            );
+        }
+        fs::write(file, ex::to_markdown(&reqs))
+            .with_context(|| format!("writing {}", file.display()))?;
+        eprintln!(
+            "Wrote {} folder{} to {}.\nRead it before sharing it: it lists their paths and the names of their largest items (never any file's contents).\nThen give it to the model of your choice, save its JSON answer, and run: diskwise explain --import <file>",
+            reqs.len(),
+            if reqs.len() == 1 { "" } else { "s" },
+            file.display()
+        );
+        return Ok(());
+    }
+    let Some(file) = import else {
+        return Ok(());
+    };
+    let text = fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    let (answers, problems) = ex::from_reply(&text, &reqs);
+    if json {
+        let out: Vec<_> = answers
+            .iter()
+            .map(|a| {
+                let r = &reqs[a.index];
+                match &a.answer {
+                    Ok(e) => serde_json::json!({ "path": r.path, "bytes": r.bytes, "explanation": e, "rule": explain::rule_snippet(r, e) }),
+                    Err(why) => serde_json::json!({ "path": r.path, "bytes": r.bytes, "error": why }),
+                }
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &serde_json::json!({ "answers": out, "problems": problems })
+            )?
+        );
+        return Ok(());
+    }
+    println!("Guesses from the model you gave the file to: what these folders might be.");
+    println!(
+        "Not suggestions: diskwise doesn't know these folders and the guesses aren't checked.\n\
+         Ask whoever made the app before removing anything.\n"
+    );
+    for a in &answers {
+        let r = &reqs[a.index];
+        println!("{}  {}", r.path, human_bytes(r.bytes));
+        match &a.answer {
+            Ok(e) => {
+                println!(
+                    "  Probably: {} · the model says {} confidence",
+                    e.owner, e.confidence
+                );
+                println!("  What it may be: {}", e.what);
+                if snippets && let Some(t) = explain::rule_snippet(r, e) {
+                    println!("  Rule to copy into your rules file:");
+                    for line in t.lines() {
+                        println!("    {line}");
+                    }
+                }
+            }
+            Err(why) => println!("  (answer not used: {why})"),
+        }
+        println!();
+    }
+    for p in &problems {
+        eprintln!("Note: {p}");
+    }
+    if answers.is_empty() {
+        anyhow::bail!("no usable answers in {}", file.display());
+    }
+    Ok(())
 }
 
 /// Which local model `explain` uses.

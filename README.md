@@ -379,6 +379,20 @@ be made permanent with `--snippets`, which prints a rule to copy into your
 rules file (`--rules`): our wording, never "move to Trash". Answers are
 cached in diskwise's cache folder; `--fresh` asks again.
 
+**In the apps:** turn it on in Settings ("Explain folders no rule
+recognises"; off by default). The guesses are listed at the end of
+Suggestions under "Unrecognised folders", visibly apart from the
+suggestions: what a folder may be, who probably made it, and exactly what
+the model was told. There is nothing to do from a guess: no Trash button.
+
+**With a model of your choice:** `diskwise explain --export folders.md`
+writes the same folder descriptions (same rules: app and system folders
+only, home folder as `~`, never contents) with instructions and the answer
+format, for any model or agent. Unlike a local model, that file may leave
+your computer: read it first. Save the model's JSON answer and run
+`diskwise explain --import answer.json`: every answer is matched to its
+folder by id and checked like a local model's.
+
 The Apple back end is a small Swift helper (`crates/diskwise-core/apple/`)
 that `build.rs` compiles and embeds when building on an Apple silicon Mac
 with `swiftc` and the macOS 26 SDK (the Command Line Tools are enough);

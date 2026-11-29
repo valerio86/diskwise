@@ -105,7 +105,14 @@ async fn start_scan(
         let ready = result.is_ok();
         let done = match result {
             Ok(session) => {
-                *lock(&state.session) = Some(session);
+                let mut guard = lock(&state.session);
+                let mut session = session;
+                // Background checks still running for the old scan must
+                // never match the new one's runs.
+                if let Some(old) = guard.as_ref() {
+                    session.carry_generations(old);
+                }
+                *guard = Some(session);
                 ScanDone::Ready
             }
             Err(message) => ScanDone::Failed { message },
@@ -114,6 +121,7 @@ async fn start_scan(
         let _ = app.emit("scan-done", done);
         if ready {
             check_dupes(&app, &state);
+            check_ai(&app, &state);
         }
     });
     Ok(())
@@ -177,6 +185,38 @@ fn check_dupes(app: &AppHandle, state: &Arc<AppState>) {
             s.finish_dupes(generation, report);
         }
         let _ = app.emit("dupes-done", ());
+    });
+}
+
+/// Ask the local model about unrecognised folders, if it's on: one folder at
+/// a time in the background, an `ai` event after each update.
+fn check_ai(app: &AppHandle, state: &Arc<AppState>) {
+    let job = lock(&state.session).as_mut().and_then(|s| s.begin_ai());
+    let _ = app.emit("ai", ());
+    let Some(job) = job else {
+        return;
+    };
+    let (app, state) = (app.clone(), Arc::clone(state));
+    std::thread::spawn(move || {
+        let cache = diskwise_core::explain::cache::Cache::default_path();
+        diskwise_core::explain::run::ask_all(
+            job.backend,
+            job.model.as_deref(),
+            &job.requests,
+            cache.as_deref(),
+            now(),
+            false,
+            |u| {
+                // A newer run (rescan, settings change) makes this one stale.
+                let current = lock(&state.session)
+                    .as_mut()
+                    .is_some_and(|s| s.ai_update(job.generation, u));
+                if current {
+                    let _ = app.emit("ai", ());
+                }
+                current
+            },
+        );
     });
 }
 
@@ -375,6 +415,11 @@ async fn overtime_keep(
 }
 
 #[tauri::command]
+async fn ai_view(state: State<'_, Arc<AppState>>) -> Result<session::ai::AiView, String> {
+    with_session(&state, |s| s.ai_view())
+}
+
+#[tauri::command]
 async fn settings_get(state: State<'_, Arc<AppState>>) -> Result<SettingsView, String> {
     with_session(&state, |s| s.settings_view())
 }
@@ -396,6 +441,9 @@ async fn settings_set(
         check_dupes(&app, &state);
     } else if changed.over_time {
         refresh_overtime(&app, &state);
+    }
+    if changed.llm {
+        check_ai(&app, &state);
     }
     with_session(&state, |s| s.settings_view())
 }
@@ -497,6 +545,7 @@ fn main() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             start_scan,
+            ai_view,
             summary,
             view,
             plan_path,

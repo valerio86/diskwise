@@ -15,6 +15,7 @@
 pub mod apple;
 pub mod cache;
 pub mod eval;
+pub mod export;
 pub mod ollama;
 pub mod run;
 
@@ -302,8 +303,9 @@ impl std::str::FromStr for Backend {
 
 /// A ready back end. `model` names an Ollama model (default: the best one
 /// downloaded). Apple's has no choice of model, so naming one with `Auto`
-/// means Ollama, and with `Apple` is an error. With `Auto`, the reasons for
-/// both being unavailable are given together.
+/// means Ollama, and with `Apple` it's ignored (callers that took both from
+/// the person, like the CLI, refuse the combination themselves). With
+/// `Auto`, the reasons for both being unavailable are given together.
 pub fn connect(backend: Backend, model: Option<&str>) -> Result<Box<dyn Explainer>, Error> {
     let apple = || -> Result<Box<dyn Explainer>, Error> {
         let a = apple::Apple::new()?;
@@ -313,11 +315,7 @@ pub fn connect(backend: Backend, model: Option<&str>) -> Result<Box<dyn Explaine
     let ollama =
         || -> Result<Box<dyn Explainer>, Error> { Ok(Box::new(ollama::Ollama::new(model)?)) };
     match backend {
-        Backend::Apple if model.is_some() => Err(Error::Unavailable(
-            "Apple's on-device model has no choice of model: leave out the model, \
-             or use the Ollama back end"
-                .into(),
-        )),
+        // A saved Ollama model doesn't stop Apple's from being chosen.
         Backend::Apple => apple(),
         Backend::Ollama => ollama(),
         Backend::Auto if model.is_some() => ollama(),

@@ -83,8 +83,12 @@ pub fn ask_with(
             Ok(e) => {
                 cache.put(&id, req, e.clone(), now);
                 if let Some(p) = cache_path {
-                    // Losing the cache only means asking again next time.
-                    let _ = cache.save(p);
+                    // Add to what's on disk now, not to the copy read at the
+                    // start: another run may have saved answers since.
+                    // (Losing the cache only means asking again next time.)
+                    let mut disk = Cache::load(p, now);
+                    disk.put(&id, req, e.clone(), now);
+                    let _ = disk.save(p);
                 }
                 Ok(e)
             }

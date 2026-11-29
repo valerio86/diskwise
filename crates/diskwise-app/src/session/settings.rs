@@ -23,6 +23,8 @@ pub struct Changed {
     pub duplicates: bool,
     pub over_time: bool,
     pub time: bool,
+    /// The local model was turned on or off, or another one chosen.
+    pub llm: bool,
 }
 
 impl Session {
@@ -75,6 +77,7 @@ impl Session {
             duplicates: old.checks.duplicates != s.checks.duplicates,
             over_time: old.checks != s.checks || old.cold != s.cold || old.growth != s.growth,
             time: old.snapshots.time != s.snapshots.time,
+            llm: old.llm != s.llm,
         })
     }
 }

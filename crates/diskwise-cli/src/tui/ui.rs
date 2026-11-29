@@ -614,6 +614,9 @@ fn draw_suggestions(f: &mut Frame, app: &App, area: Rect) {
                 Some(Ok(e)) => (format!("Probably {}", e.owner), "AI guess".to_string()),
                 Some(Err(_)) => ("No answer".to_string(), "AI guess".to_string()),
                 None if asking == Some(i) => ("Asking…".to_string(), String::new()),
+                None if matches!(app.ai_state, AiState::Unavailable(_)) => {
+                    ("Not asked".to_string(), String::new())
+                }
                 None => ("Waiting".to_string(), String::new()),
             };
             rows.push(
