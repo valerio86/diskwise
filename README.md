@@ -15,6 +15,24 @@ safe ways to reclaim it.
 | 4 | Duplicates (`diskwise dupes`, TUI tab, desktop section), older versions, cold data, growth over time (`versions`, `cold`, `growth`, Over time tab/section) | ✅ |
 | 5 | Optional local model to explain unrecognised folders (`diskwise explain`, Apple's on-device model) | ⏳ CLI done; accuracy check and UI next |
 
+## Install
+
+The command-line tool (with its terminal UI), on macOS or Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/valerio86/diskwise/main/install.sh | sh
+```
+
+It downloads the latest release for your machine, checks its SHA-256, and puts
+`diskwise` in `~/.local/bin` (`DISKWISE_INSTALL_DIR` to change it,
+`DISKWISE_VERSION=v0.2.0` for a given release). No sudo, nothing else changed.
+Linux builds are static, so they run on any distribution. Archives for each
+platform are also on the [releases page](https://github.com/valerio86/diskwise/releases).
+On macOS, give your terminal app Full Disk Access to see everything.
+
+Releases are built by `.github/workflows/release.yml` when a `v*` tag is
+pushed (as a draft, published by hand). The desktop app isn't packaged yet.
+
 ## Usage
 
 ```sh

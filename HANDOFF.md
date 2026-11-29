@@ -56,6 +56,27 @@ Intelligence & Siri) downloads Apple's models: a few GB, which belongs in
 the "is it worth it" conversation. Then: `diskwise explain --eval --from
 <latest history scan>` (milestone 3) and show them the results before any UI.
 
+**Release setup (2026-11-29):** `.github/workflows/release.yml` (tag `v*` →
+draft release; manual run = build check only): aarch64/x86_64 macOS,
+x86_64/aarch64 Linux musl (static). `DISKWISE_REQUIRE_APPLE_HELPER=1` makes
+the Apple silicon build fail without the Swift helper. `install.sh` (repo
+root, also attached to releases): latest or `DISKWISE_VERSION`, SHA-256
+checked, `~/.local/bin`, no sudo; `DISKWISE_DOWNLOAD_URL=file://…` to test it
+locally. Missing: a LICENSE file (Cargo says MIT), Homebrew tap (needs a
+`homebrew-tap` repo the user creates), the desktop app bundle (needs the
+Developer ID decision: signing keeps Full Disk Access across updates).
+
+**Agreed ideas for phase 5 (2026-11-29, user):**
+- **Ollama as the fallback on Macs too** (Intel, macOS < 26, Apple
+  Intelligence off), not just for Linux: back end "auto" = Apple if available,
+  else Ollama if running, else explain how to get one.
+- **"Export for AI analysis"** as an explicit feature: a Markdown file with
+  instructions for the model plus the same payloads (same location rules,
+  `~`-shortened), for people to give to their own model or agent. Since this
+  may leave the machine, it must be explicit, show exactly what's in it, and
+  ideally take the answers back (`--import`) so they're validated, capped and
+  cached like local ones.
+
 Next after the eval: milestone 4 (TUI + desktop "Unrecognised" group, wire
 the greyed Settings toggle; on/off + which back end), then Ollama for Linux.
 

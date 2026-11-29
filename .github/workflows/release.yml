@@ -1,0 +1,89 @@
+# Release builds of the command-line tool (diskwise, including the TUI).
+#
+# Pushing a tag like v0.2.0 builds every target and creates a *draft* GitHub
+# release with the archives and their checksums; publish it by hand after a
+# look. Running the workflow by hand (Actions → Release → Run workflow) only
+# builds, as a check, and keeps the archives as workflow artifacts.
+#
+# Linux binaries are static (musl), so they run on any distribution. Asset
+# names carry no version, so install.sh can always fetch
+# releases/latest/download/diskwise-<target>.tar.gz.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin, run: true }
+          - { os: macos-latest, target: x86_64-apple-darwin, run: false }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, run: true }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, run: true }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - if: runner.os == 'macOS'
+        run: xcrun --show-sdk-version && xcrun swiftc --version
+      - name: Build
+        env:
+          # The Apple silicon build must include Apple's on-device model helper.
+          DISKWISE_REQUIRE_APPLE_HELPER: ${{ matrix.target == 'aarch64-apple-darwin' && '1' || '' }}
+        run: cargo build --release --locked -p diskwise-cli --target ${{ matrix.target }}
+      - name: Smoke test
+        if: matrix.run
+        run: |
+          bin=target/${{ matrix.target }}/release/diskwise
+          $bin --version
+          $bin scan --depth 1 "$HOME"
+          $bin explain --dry-run --limit 3 "$HOME" || true
+      - name: Package
+        shell: bash
+        run: |
+          name=diskwise-${{ matrix.target }}
+          mkdir -p "dist/$name"
+          cp target/${{ matrix.target }}/release/diskwise README.md "dist/$name/"
+          [ -f LICENSE ] && cp LICENSE "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          cd dist && (sha256sum "$name.tar.gz" 2>/dev/null || shasum -a 256 "$name.tar.gz") > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diskwise-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+
+  release:
+    name: draft release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* install.sh \
+            --draft --title "diskwise $GITHUB_REF_NAME" --generate-notes

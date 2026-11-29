@@ -12,6 +12,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=apple/explain.swift");
     println!("cargo:rerun-if-env-changed=DISKWISE_NO_APPLE_HELPER");
+    println!("cargo:rerun-if-env-changed=DISKWISE_REQUIRE_APPLE_HELPER");
     // A different toolchain or SDK may now be able to build it.
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     println!("cargo:rerun-if-env-changed=SDKROOT");
@@ -34,6 +35,10 @@ fn main() {
             .arg(&out)
             .status()
             .is_ok_and(|s| s.success());
+    if wanted && !built && std::env::var_os("DISKWISE_REQUIRE_APPLE_HELPER").is_some() {
+        // Release builds: never ship an Apple silicon binary without it.
+        panic!("DISKWISE_REQUIRE_APPLE_HELPER is set, but the Apple on-device model helper didn't build");
+    }
     if wanted && !built {
         println!(
             "cargo:warning=couldn't build the Apple on-device model helper (needs swiftc and the macOS 26 SDK); explanations with Apple's model will be unavailable. After installing them, run `cargo clean -p diskwise-core` and build again"
