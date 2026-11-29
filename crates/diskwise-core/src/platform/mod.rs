@@ -41,6 +41,14 @@ pub struct Platform {
     pub home_base: &'static str,
     /// Built-in rules specific to this platform.
     pub rules: &'static str,
+    /// Outside home folders, where app and system data lives: the only places
+    /// (with `~/Library` and dot-folders) a local model may be asked about.
+    /// Shares and data volumes (`/srv`, `/mnt`, …) are people's files.
+    pub explain_roots: &'static [&'static str],
+    /// Folders where each item belongs to a different app or tool (`~/` =
+    /// in a home folder). They're looked into, but never explained as a
+    /// whole: "many apps' data" tells nobody anything.
+    pub containers: &'static [&'static str],
 }
 
 pub const MACOS: Platform = Platform {
@@ -50,6 +58,41 @@ pub const MACOS: Platform = Platform {
     default_root: "/System/Volumes/Data",
     home_base: "/Users",
     rules: include_str!("../../rules/macos.toml"),
+    explain_roots: &[
+        "/Applications",
+        "/Library",
+        "/System",
+        "/private",
+        "/usr",
+        "/opt",
+    ],
+    containers: &[
+        "~/Library",
+        "~/Library/Application Support",
+        "~/Library/Containers",
+        "~/Library/Group Containers",
+        "~/Library/Caches",
+        "~/Library/Logs",
+        "~/.config",
+        "~/.local",
+        "~/.local/share",
+        "~/.cache",
+        "/Applications",
+        "/Applications/Utilities",
+        "/Library",
+        "/Library/Application Support",
+        "/Library/Caches",
+        "/System",
+        "/System/Library",
+        "/private",
+        "/private/var",
+        "/private/var/db",
+        "/usr",
+        "/usr/local",
+        "/usr/local/lib",
+        "/usr/local/share",
+        "/opt",
+    ],
 };
 
 pub const LINUX: Platform = Platform {
@@ -57,6 +100,26 @@ pub const LINUX: Platform = Platform {
     default_root: "/",
     home_base: "/home",
     rules: include_str!("../../rules/linux.toml"),
+    explain_roots: &["/var", "/usr", "/opt", "/etc", "/snap", "/boot"],
+    containers: &[
+        "~/.config",
+        "~/.local",
+        "~/.local/share",
+        "~/.cache",
+        "/var",
+        "/var/lib",
+        "/var/cache",
+        "/var/log",
+        "/usr",
+        "/usr/lib",
+        "/usr/share",
+        "/usr/local",
+        "/usr/local/lib",
+        "/usr/local/share",
+        "/opt",
+        "/etc",
+        "/snap",
+    ],
 };
 
 #[cfg(target_os = "macos")]
@@ -65,6 +128,19 @@ pub const CURRENT: &Platform = &MACOS;
 pub const CURRENT: &Platform = &LINUX;
 
 impl Platform {
+    /// Where home folders are: `home_base`, and on this machine also where it
+    /// really is if it's a link (Fedora Silverblue: /home → /var/home).
+    pub fn home_bases(&self) -> Vec<String> {
+        let mut bases = vec![self.home_base.to_string()];
+        if self == CURRENT
+            && let Ok(real) = std::fs::canonicalize(self.home_base)
+            && real.to_str() != Some(self.home_base)
+        {
+            bases.push(real.display().to_string());
+        }
+        bases
+    }
+
     /// Look up a platform by its snapshot name. Snapshots written before the `os`
     /// field existed came from macOS.
     pub fn by_name(os: &str) -> Option<&'static Platform> {

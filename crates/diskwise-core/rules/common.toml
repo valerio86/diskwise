@@ -153,6 +153,17 @@ how = "Move transcripts of sessions you won't resume to the Trash. Keep each pro
 prevent = "Set `cleanupPeriodDays` in `~/.claude/settings.json` (the default is 30 days)."
 
 [[rule]]
+id = "homebrew"
+title = "Homebrew and the packages it installed"
+match = ["/opt/homebrew", "/usr/local/Homebrew", "/usr/local/Cellar", "/home/linuxbrew/.linuxbrew"]
+min_size = "500M"
+category = "developer"
+safety = "review"
+action = "in_app"
+why = "Command-line programs and libraries installed with Homebrew (each package in its own versioned folder under `Cellar`), plus Homebrew itself."
+how = "Run `brew autoremove` to remove dependencies nothing needs any more and `brew cleanup` to remove old versions and downloads. `brew uninstall <name>` removes a package you no longer use; `brew leaves` lists the ones you installed yourself."
+
+[[rule]]
 id = "node-modules"
 title = "Node.js dependencies"
 match = ["~/**/node_modules"]

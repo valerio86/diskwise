@@ -13,7 +13,7 @@ safe ways to reclaim it.
 | 3a | Terminal UI (`diskwise tui`): browse, suggestions, move to Trash with verification | ✅ |
 | 3b | Desktop app (Tauri): treemap, suggestions, move to Trash | ✅ first version |
 | 4 | Duplicates (`diskwise dupes`, TUI tab, desktop section), older versions, cold data, growth over time (`versions`, `cold`, `growth`, Over time tab/section) | ✅ |
-| 5 | Optional local LLM to explain unrecognised folders | ⏳ |
+| 5 | Optional local model to explain unrecognised folders (`diskwise explain`, Apple's on-device model) | ⏳ CLI done; accuracy check and UI next |
 
 ## Usage
 
@@ -31,6 +31,8 @@ cargo build --release
 ./target/release/diskwise cold                       # big things unchanged for 2+ years
 ./target/release/diskwise growth                     # what grew since the last scan
 ./target/release/diskwise schedule on                # a snapshot every day, for growth over time
+./target/release/diskwise explain --dry-run          # what a local model would be asked about
+./target/release/diskwise explain                    # ask it (Apple's on-device model)
 ./target/release/diskwise rules                      # list rules in effect
 ./target/release/diskwise tui                        # interactive browser
 ./target/release/diskwise tui --from disk.snapshot.json
@@ -301,6 +303,40 @@ keeps each scan for growth. `schedule status` shows the last run; `schedule
 run` runs it now, as the system would. On macOS the job needs **Full Disk
 Access of its own** (the program it runs, as `schedule status` names it):
 without it, protected folders are left out, and the last run says so.
+
+## Explaining what no rule recognises
+
+`diskwise explain` asks a **local** model what big folders no rule recognises
+are, and how to reclaim the space. It's opt-in (nothing runs unless you ask)
+and nothing leaves the machine. The first back end is **Apple's on-device
+model** (Foundation Models: macOS 26 on Apple silicon, with Apple
+Intelligence turned on in System Settings); an Ollama back end for Linux is
+planned.
+
+What a model may see is limited by *where* a folder is:
+
+- only app and system data: `~/Library`, hidden folders in a home folder, and
+  system locations (`/Library`, `/private`, `/opt`, … on macOS; `/var`,
+  `/usr`, `/opt`, … on Linux);
+- **never** your own folders (anything else in a home folder), shares and
+  data volumes (`/srv`, `/mnt`, `/Volumes`, …), or the inside of an app or
+  other bundle;
+- for a folder that qualifies: its path with the home folder shortened to
+  `~`, its size, when it last changed, and the names and sizes of its
+  largest items. Never the contents of any file. `--dry-run` prints exactly
+  this, without asking anything.
+
+Folders a rule already knows are skipped, even when the rule didn't suggest
+them (e.g. a `target/` built this week). Answers are **unverified guesses**:
+diskwise sets the safety level itself (at most "caution", never "safe") and
+never acts on an answer. Good answers can be made permanent with `--snippets`,
+which prints a rule to copy into your rules file (`--rules`). Answers are
+cached in diskwise's cache folder; `--fresh` asks again.
+
+The Apple back end is a small Swift helper (`crates/diskwise-core/apple/`)
+that `build.rs` compiles and embeds when building on an Apple silicon Mac
+with `swiftc` and the macOS 26 SDK (the Command Line Tools are enough);
+elsewhere it's left out and `explain` says so.
 
 ## Layout
 

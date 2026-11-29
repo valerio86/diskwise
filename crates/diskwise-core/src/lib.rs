@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod cold;
 pub mod dupes;
+pub mod explain;
 pub mod history;
 pub mod model;
 pub mod overtime;

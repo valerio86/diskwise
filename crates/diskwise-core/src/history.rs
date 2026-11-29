@@ -49,6 +49,29 @@ fn yes() -> bool {
     true
 }
 
+impl Entry {
+    /// The saved scan as a snapshot: its tree, without the facts only a full
+    /// snapshot keeps (system probes, duplicate candidates, links).
+    pub fn into_snapshot(self) -> Snapshot {
+        Snapshot {
+            version: crate::model::SNAPSHOT_VERSION,
+            os: self.os,
+            root: self.root,
+            scanned_at: self.scanned_at,
+            duration_ms: 0,
+            min_node_size: self.min_node_size,
+            one_filesystem: self.one_filesystem,
+            tree: self.tree,
+            errors: Default::default(),
+            skipped_mounts: Vec::new(),
+            system: None,
+            large_files: Vec::new(),
+            synced_roots: Vec::new(),
+            links: Vec::new(),
+        }
+    }
+}
+
 /// A saved scan on disk, before it's read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {

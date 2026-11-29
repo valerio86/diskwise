@@ -107,22 +107,22 @@ pub struct RuleDef {
     pub title: String,
     #[serde(rename = "match")]
     pub patterns: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_any")]
     pub kind: KindFilter,
     pub min_size: Option<String>,
     pub older_than_days: Option<u32>,
     pub sibling: Option<String>,
     /// Only if a sibling is a newer version of the same thing: `tool-1.2` next
     /// to `tool-1.10`, `157.0.1` next to `158.0.2`. The newest is never matched.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub older_version: bool,
     /// Only files the OS recorded as downloaded from one of these domains (or subdomains).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<String>,
     /// A generic catch-all, tried only after every specific rule.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub fallback: bool,
     pub category: Category,
     pub safety: Safety,
@@ -130,6 +130,14 @@ pub struct RuleDef {
     pub why: String,
     pub how: String,
     pub prevent: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
+fn is_any(k: &KindFilter) -> bool {
+    *k == KindFilter::Any
 }
 
 #[derive(Deserialize)]
@@ -187,13 +195,7 @@ impl RuleSet {
 
         // `~/` means every home folder under each home base: /home, and on this
         // machine also where /home really is (Fedora Silverblue: /var/home).
-        let mut home_bases = vec![platform.home_base.to_string()];
-        if platform == crate::platform::CURRENT
-            && let Ok(real) = std::fs::canonicalize(platform.home_base)
-            && real.to_str() != Some(platform.home_base)
-        {
-            home_bases.push(real.display().to_string());
-        }
+        let home_bases = platform.home_bases();
         let globs = |p: &str| -> Result<Vec<Glob>> {
             let mut expanded: Vec<String> = home_bases.iter().map(|b| expand_home(p, b)).collect();
             expanded.dedup();
@@ -239,6 +241,21 @@ impl RuleSet {
 
     pub fn rules(&self) -> &[Rule] {
         &self.rules
+    }
+
+    /// Whether some rule is about `path` (a node of `kind`), whatever its
+    /// size, age or sibling conditions say: a folder a rule knows but didn't
+    /// suggest isn't "unrecognised".
+    pub fn recognises(&self, path: &str, kind: NodeKind) -> bool {
+        self.include.matches(path).into_iter().any(|g| {
+            let r = &self.rules[self.owner[g]];
+            let kind_ok = match r.def.kind {
+                KindFilter::Any => true,
+                KindFilter::Dir => kind == NodeKind::Dir,
+                KindFilter::File => kind == NodeKind::File,
+            };
+            kind_ok && !r.exclude.is_match(path)
+        })
     }
 
     /// The highest-priority rule that claims `node` at absolute `path`, if any.
@@ -563,6 +580,8 @@ mod tests {
                 "apple-app-containers",
             ),
             (&mac, "/private/var/vm", "sleep-and-swap"),
+            (&mac, "/opt/homebrew", "homebrew"),
+            (&linux, "/home/linuxbrew/.linuxbrew", "homebrew"),
             (
                 &mac,
                 "/System/Library/AssetsV2",

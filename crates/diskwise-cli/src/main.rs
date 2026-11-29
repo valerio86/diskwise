@@ -72,6 +72,45 @@ enum Command {
         #[arg(long)]
         cross_mounts: bool,
     },
+    /// Ask a local model what big folders no rule recognises are. Opt-in, and
+    /// nothing leaves this machine: only app and system data is described
+    /// (path, size, last change, names of its largest items), never your own
+    /// folders or any file's contents. Answers are unverified guesses: diskwise
+    /// never rates them "safe" and never acts on them.
+    Explain {
+        /// Directory to scan.
+        #[arg(default_value = DEFAULT_ROOT)]
+        path: PathBuf,
+        /// Use a saved snapshot (or a scan from diskwise's history) instead of scanning.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Your own rules file (TOML); what it recognises isn't explained.
+        #[arg(long)]
+        rules: Option<PathBuf>,
+        /// At most this many folders, largest first.
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
+        /// Only folders with at least this much unrecognised space (default 500 MB).
+        #[arg(long, value_parser = parse_size_arg)]
+        min_size: Option<u64>,
+        /// Show exactly what would be sent, without asking a model.
+        #[arg(long)]
+        dry_run: bool,
+        /// Ask again even when an answer is saved.
+        #[arg(long)]
+        fresh: bool,
+        /// Also print a rule for each good answer, to copy into your rules file.
+        #[arg(long)]
+        snippets: bool,
+        /// Check the model instead: ask it about folders the rules already
+        /// recognise (described the same way) and compare its answers with
+        /// the rules'. Nothing is cached.
+        #[arg(long, conflicts_with_all = ["fresh", "snippets"])]
+        eval: bool,
+        /// Print the results as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Browse the disk interactively and act on suggestions.
     Tui {
         /// Directory to scan.
@@ -306,6 +345,56 @@ fn main() -> Result<()> {
                 print_findings_compact(&findings);
             } else {
                 print_findings(&findings, items);
+            }
+        }
+        Command::Explain {
+            path,
+            from,
+            rules,
+            limit,
+            min_size,
+            dry_run,
+            fresh,
+            snippets,
+            eval,
+            json,
+        } => {
+            let snap = match from {
+                Some(file) => load_snapshot(&file)?,
+                None => {
+                    eprintln!("Scanning {} …", path.display());
+                    let snap = diskwise_core::snapshot(&path, ScanOptions::default(), false)
+                        .with_context(|| format!("scanning {}", path.display()))?;
+                    remember(&snap);
+                    snap
+                }
+            };
+            let mut opts = diskwise_core::explain::Options {
+                limit,
+                ..Default::default()
+            };
+            if let Some(m) = min_size {
+                opts.min_bytes = m;
+            }
+            if eval {
+                run_eval(
+                    &snap,
+                    rules.as_deref(),
+                    &opts,
+                    min_size.is_some(),
+                    dry_run,
+                    json,
+                )?;
+            } else {
+                run_explain(
+                    &snap,
+                    rules.as_deref(),
+                    &opts,
+                    dry_run,
+                    fresh,
+                    snippets,
+                    json,
+                )?;
             }
         }
         Command::Tui {
@@ -864,7 +953,262 @@ fn print_growth(g: &diskwise_core::history::Growth, snap: &Snapshot) {
 
 fn load_snapshot(file: &Path) -> Result<Snapshot> {
     let bytes = fs::read(file).with_context(|| format!("reading {}", file.display()))?;
-    serde_json::from_slice(&bytes).context("parsing snapshot")
+    match serde_json::from_slice(&bytes) {
+        Ok(snap) => Ok(snap),
+        // A scan from diskwise's history keeps only the tree.
+        Err(e) => serde_json::from_slice::<diskwise_core::history::Entry>(&bytes)
+            .map(diskwise_core::history::Entry::into_snapshot)
+            .map_err(|_| e)
+            .context("parsing snapshot"),
+    }
+}
+
+/// `diskwise explain --eval`: grade the model on folders the rules know.
+fn run_eval(
+    snap: &Snapshot,
+    rules: Option<&Path>,
+    opts: &diskwise_core::explain::Options,
+    min_given: bool,
+    dry_run: bool,
+    json: bool,
+) -> Result<()> {
+    use diskwise_core::explain::{Error, Explainer, apple::Apple, eval};
+
+    let ruleset = load_rules(snap.platform(), rules)?;
+    let findings = diskwise_core::analyze(snap, &ruleset, now());
+    // Recognised folders are often smaller than the ones worth explaining.
+    let min = if min_given {
+        opts.min_bytes
+    } else {
+        100_000_000
+    };
+    let samples = eval::samples(snap, &findings, min, opts.items, opts.limit);
+    if samples.is_empty() {
+        anyhow::bail!(
+            "no recognised app or system folder of {} or more to check the model on",
+            human_bytes(min)
+        );
+    }
+    if dry_run {
+        for s in &samples {
+            println!(
+                "{}  ({}: {}, {})",
+                s.request.path, s.rule, s.category, s.safety
+            );
+            println!("{}\n", serde_json::to_string_pretty(&s.request.payload())?);
+        }
+        return Ok(());
+    }
+    let model = match Apple::new().and_then(|m| m.check().map(|()| m)) {
+        Ok(m) => m,
+        Err(Error::Unavailable(why)) => anyhow::bail!("can't check the model: {why}"),
+        Err(e) => anyhow::bail!("can't check the model: {e}"),
+    };
+    let n = samples.len();
+    let (graded, sum) = eval::run(&model, samples, |i, s| {
+        eprintln!("Asking about {}/{n}: {} …", i + 1, s.request.shown);
+    })
+    .map_err(|e| anyhow::anyhow!("can't check the model: {e}"))?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "model": model.id(), "summary": sum, "results": graded,
+            }))?
+        );
+        return Ok(());
+    }
+    println!(
+        "{} model on {} folders the rules recognise:\n",
+        model.id(),
+        sum.asked
+    );
+    for g in &graded {
+        let mark = match (&g.answer, g.category_ok, g.overconfident) {
+            (Err(_), ..) => "no answer",
+            (_, _, true) => "OVERCONFIDENT",
+            (_, true, _) => "agrees",
+            _ => "differs",
+        };
+        println!("{mark:<13} {}", g.sample.request.shown);
+        println!(
+            "              rule {}: {}, {}",
+            g.sample.rule, g.sample.category, g.sample.safety
+        );
+        match &g.answer {
+            Ok(e) => println!(
+                "              model: {}, regenerable {:?}, {:?} confidence → {} · {}",
+                String::from(e.category),
+                e.regenerable,
+                e.confidence,
+                e.safety(),
+                e.what
+            ),
+            Err(err) => println!("              {err}"),
+        }
+    }
+    let pct = |k: usize| k * 100 / sum.asked.max(1);
+    println!(
+        "\nAnswered {}/{}; category agrees on {} ({}%); overconfident on {} ({}%).",
+        sum.answered,
+        sum.asked,
+        sum.category_ok,
+        pct(sum.category_ok),
+        sum.overconfident,
+        pct(sum.overconfident)
+    );
+    println!("Overconfident = the model was sure it regrows where the rule says to review it.");
+    Ok(())
+}
+
+/// `diskwise explain`: pick the folders, then ask (or, with `dry_run`, show
+/// what would be asked).
+fn run_explain(
+    snap: &Snapshot,
+    rules: Option<&Path>,
+    opts: &diskwise_core::explain::Options,
+    dry_run: bool,
+    fresh: bool,
+    snippets: bool,
+    json: bool,
+) -> Result<()> {
+    use diskwise_core::explain::{self, Error, Explainer, apple::Apple, cache::Cache};
+
+    let now = now();
+    let ruleset = load_rules(snap.platform(), rules)?;
+    let findings = diskwise_core::analyze(snap, &ruleset, now);
+    let reqs = explain::candidates(snap, &ruleset, &findings, opts);
+    if reqs.is_empty() {
+        eprintln!(
+            "Nothing to explain: no app or system folder with {} or more that the rules don't recognise.",
+            human_bytes(opts.min_bytes)
+        );
+        if json {
+            println!("[]");
+        }
+        return Ok(());
+    }
+
+    if dry_run {
+        if json {
+            let out: Vec<_> = reqs
+                .iter()
+                .map(|r| serde_json::json!({ "path": r.path, "bytes": r.bytes, "sent": r.payload() }))
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        } else {
+            println!(
+                "{} folder{} would be described to the model, exactly as below:\n",
+                reqs.len(),
+                if reqs.len() == 1 { "" } else { "s" }
+            );
+            for r in &reqs {
+                println!("{}  {}", r.path, human_bytes(r.bytes));
+                println!("{}\n", serde_json::to_string_pretty(&r.payload())?);
+            }
+        }
+        return Ok(());
+    }
+
+    let model = Apple::new().and_then(|m| m.check().map(|()| m));
+    let model = match model {
+        Ok(m) => m,
+        Err(Error::Unavailable(why)) => anyhow::bail!(
+            "can't explain: {why}\n(`diskwise explain --dry-run` shows what would be sent.)"
+        ),
+        Err(e) => anyhow::bail!("can't explain: {e}"),
+    };
+    let id = model.id();
+    let cache_path = Cache::default_path();
+    let mut cache = cache_path
+        .as_deref()
+        .map(|p| Cache::load(p, now))
+        .unwrap_or_default();
+
+    let mut results = Vec::new();
+    let mut stopped = None;
+    for (i, r) in reqs.iter().enumerate() {
+        let cached = if fresh {
+            None
+        } else {
+            cache.get(&id, r).map(|e| e.explanation.clone())
+        };
+        let answer = match cached {
+            Some(e) => Ok((e, true)),
+            None => {
+                eprintln!("Asking about {}/{}: {} …", i + 1, reqs.len(), r.shown);
+                explain::explain(&model, r).map(|e| (e, false))
+            }
+        };
+        match &answer {
+            Ok((e, false)) => cache.put(&id, r, e.clone(), now),
+            // Stop asking, but keep the answers already given.
+            Err(Error::Unavailable(why)) => {
+                stopped = Some(why.clone());
+                break;
+            }
+            _ => {}
+        }
+        results.push((r, answer));
+    }
+    if let Some(p) = &cache_path
+        && let Err(e) = cache.save(p)
+    {
+        eprintln!("Note: couldn't save the answers ({e})");
+    }
+    if let Some(why) = stopped {
+        anyhow::bail!(
+            "can't explain: {why} (after {} of {} folders; those answers are saved)",
+            results.len(),
+            reqs.len()
+        );
+    }
+
+    if json {
+        let out: Vec<_> = results
+            .iter()
+            .map(|(r, a)| match a {
+                Ok((e, cached)) => serde_json::json!({
+                    "path": r.path, "bytes": r.bytes, "sent": r.payload(), "model": id,
+                    "explanation": e, "safety": e.safety(), "cached": cached,
+                    "rule": explain::rule_snippet(r, e),
+                }),
+                Err(err) => serde_json::json!({
+                    "path": r.path, "bytes": r.bytes, "sent": r.payload(), "model": id,
+                    "error": err.to_string(),
+                }),
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+    println!(
+        "AI guesses ({id} model, on this machine), unverified. Check before acting on any of them.\n"
+    );
+    for (r, a) in &results {
+        println!("{}  {}", r.path, human_bytes(r.bytes));
+        match a {
+            Ok((e, _)) => {
+                println!(
+                    "  {} · {:?} confidence · {}",
+                    e.owner,
+                    e.confidence,
+                    e.safety()
+                );
+                println!("  What it is: {}", e.what);
+                println!("  To reclaim: {}", e.how_to_clear);
+                if snippets && let Some(t) = explain::rule_snippet(r, e) {
+                    println!("  Rule to copy into your rules file:");
+                    for line in t.lines() {
+                        println!("    {line}");
+                    }
+                }
+            }
+            Err(err) => println!("  (no answer: {err})"),
+        }
+        println!();
+    }
+    Ok(())
 }
 
 /// Built-in rules for `platform`, with the user's file (if any) taking priority.

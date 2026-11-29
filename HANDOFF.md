@@ -35,16 +35,29 @@ folders** for the model (Chrome profile site data, Claude app data, Group
 Containers, Adobe Reader/Desktop Common support files, rustup's extra
 cross-compile targets, `/Applications/Utilities` Adobe helpers).
 
-Next: milestone 1 (trait + Apple helper + JSON validation + cache + mock),
-candidate selection with the rules in 3 and 4, then milestone 3's offline
-evaluation against folders the rules already recognise, **before any UI**.
-Show the user the eval results on their own disk.
+**Milestone 1 + 2 done (2026-11-29, not pushed when written):**
+`diskwise-core/src/explain/` (`mod.rs`: Request/payload, prompt, strict
+`parse_reply`, `Explanation::safety` (never safe), `rule_snippet` (diskwise
+writes the TOML from the answer's category: the model never writes rules),
+`candidates` with the location rules (`Places`: homes incl. real home base,
+`PRIVATE_IN_HOME`, bundles, synced roots, `/System/Volumes`, per-OS
+`explain_roots` and `containers` in `platform/`); `cache.rs`; `apple.rs`;
+`eval.rs`) and `diskwise explain [--dry-run] [--eval] [--snippets] [--json]`.
+The Swift helper is `crates/diskwise-core/apple/explain.swift`, compiled by
+`build.rs` (CLT is enough: it uses `DynamicGenerationSchema`, since the
+`@Generable` macros need Xcode) and embedded; unpacked to the cache dir as
+`explain-apple-<hash>` on first use. `--from` also reads history entries.
+On the user's disk at 500 MB: 2 folders to explain (Adobe's shared support
+folder, Chrome's profile data); 15 recognised folders for `--eval`.
 
-Already in place for it: `Settings::llm { enabled, model }` (off; the TUI
-Settings row and the desktop toggle are greyed "coming next": wire them up),
-`platform::cache_dir()` for the explanation cache, `Snapshot` + rules
-`analyze` to find unclaimed big nodes, and the UIs' Suggestions list to add an
-"Unrecognised" group to.
+**Blocked on the user:** Apple Intelligence is **off** on their Mac
+(`appleIntelligenceNotEnabled`). Turning it on (System Settings → Apple
+Intelligence & Siri) downloads Apple's models: a few GB, which belongs in
+the "is it worth it" conversation. Then: `diskwise explain --eval --from
+<latest history scan>` (milestone 3) and show them the results before any UI.
+
+Next after the eval: milestone 4 (TUI + desktop "Unrecognised" group, wire
+the greyed Settings toggle; on/off + which back end), then Ollama for Linux.
 
 Still worth doing by the user (not blocking): a hands-on click-through of
 both UIs (Duplicates, Over time, Settings); trying `diskwise schedule on` (it
@@ -82,6 +95,13 @@ can't hover).
   versions; pyenv text warns that uninstalling deletes its virtualenvs; Gradle
   dists are caution. Known limit: the `apple-app-containers` catch-all hides
   rules for paths deeper inside an Apple container (comment in macos.toml).
+- Tenth review (explain): `~/.Trash`, iCloud/CloudStorage, Mail, Messages,
+  Photos and synced folders are never sent; homes found via the real home
+  base (Silverblue); answers saved before stopping when the model goes
+  away; leftover space beside an explored folder is explained (but never a
+  container of many apps); helper dying silently = "needs macOS 26";
+  snippet ids carry a path hash. Not changed: probe findings never claim
+  paths, so scanning with probes wouldn't change candidates.
 
 ## Where things stand
 
