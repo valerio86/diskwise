@@ -256,7 +256,7 @@ pub fn run_now() -> Result<(), String> {
         }
         let _ = std::fs::write(&m, b"");
     }
-    if crate::platform::CURRENT.os == "macos" {
+    let started = if crate::platform::CURRENT.os == "macos" {
         cmd(
             "launchctl",
             &["kickstart", &format!("{}/{LABEL}", mac::domain())],
@@ -266,7 +266,15 @@ pub fn run_now() -> Result<(), String> {
             "systemctl",
             &["--user", "--no-block", "start", &format!("{UNIT}.service")],
         )
+    };
+    // Didn't start: the marker would make the next scheduled run count as
+    // asked for (and skip the on-battery check).
+    if started.is_err()
+        && let Some(m) = run_now_marker()
+    {
+        let _ = std::fs::remove_file(m);
     }
+    started
 }
 
 pub fn status() -> Status {
@@ -365,13 +373,15 @@ pub(crate) fn systemd_units(
     minute: u8,
 ) -> (String, String) {
     // systemd's quoting: each word in double quotes, with \ and " escaped.
-    // `%` starts a specifier (%h, %u…) anywhere in a unit: double it.
+    // `%` starts a specifier (%h, %u…) anywhere in a unit, and `$` expands a
+    // variable even inside quotes: double both. `unquote` reverses it.
     let quote = |s: &str| {
         format!(
             "\"{}\"",
             s.replace('\\', "\\\\")
                 .replace('"', "\\\"")
                 .replace('%', "%%")
+                .replace('$', "$$")
         )
     };
     let mut exec = quote(&program.display().to_string());
@@ -386,6 +396,23 @@ pub(crate) fn systemd_units(
         "[Unit]\nDescription=diskwise daily snapshot\n\n[Timer]\nOnCalendar=*-*-* {hour:02}:{minute:02}:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
     );
     (service, timer)
+}
+
+/// The first word of a line `systemd_units` wrote: quoted, with `\\`, `\"`,
+/// `%%` and `$$` undone.
+fn first_word(line: &str) -> Option<String> {
+    let mut chars = line.strip_prefix('"')?.chars();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                return Some(out.replace("%%", "%").replace("$$", "$"));
+            }
+            '\\' => out.push(chars.next()?),
+            c => out.push(c),
+        }
+    }
+    None
 }
 
 mod mac {
@@ -538,9 +565,7 @@ mod linux {
         let program = service
             .lines()
             .find_map(|l| l.strip_prefix("ExecStart="))
-            .and_then(|l| l.strip_prefix('"'))
-            .and_then(|l| l.split_once('"'))
-            .map(|(p, _)| p.replace("\\\\", "\\"));
+            .and_then(super::first_word);
         let time = timer
             .lines()
             .find_map(|l| l.strip_prefix("OnCalendar=*-*-* "))
@@ -574,8 +599,14 @@ mod tests {
             service.contains("ExecStart=\"/usr/bin/diskwise\" \"snapshot\""),
             "{service}"
         );
-        let (service, _) = systemd_units(Path::new("/h/100%done/dw"), &[], 9, 5);
-        assert!(service.contains("\"/h/100%%done/dw\""), "{service}");
+        let odd = "/h/100%done/$HOME/a \"b\"\\c/dw";
+        let (service, _) = systemd_units(Path::new(odd), &["snapshot"], 9, 5);
+        assert!(service.contains("100%%done/$$HOME"), "{service}");
+        let exec = service
+            .lines()
+            .find_map(|l| l.strip_prefix("ExecStart="))
+            .unwrap();
+        assert_eq!(first_word(exec).as_deref(), Some(odd));
         assert!(timer.contains("OnCalendar=*-*-* 09:05:00") && timer.contains("Persistent=true"));
     }
 

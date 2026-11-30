@@ -77,6 +77,16 @@ fetch() {
 }
 
 fetch "$asset"
+# Everything is downloaded and checked before anything is installed, so a
+# missing piece (an older release without this machine's desktop app) never
+# leaves a half-finished install.
+if [ "$app" = yes ] && [ "$os" != apple-darwin ]; then
+  curl -fsIL "$base/diskwise-linux-$arch.AppImage" >/dev/null 2>&1 ||
+    fail "release $version has no Linux desktop app for $arch (arm64 builds start with v0.2.2): nothing was installed"
+  fetch "diskwise-linux-$arch.AppImage"
+elif [ "$app" = yes ]; then
+  fetch diskwise-macos-app.zip
+fi
 
 tar -xzf "$tmp/$asset" -C "$tmp"
 mkdir -p "$dir"
@@ -91,32 +101,43 @@ case ":$PATH:" in
   *) say "Note: $dir isn't on your PATH. Add it, e.g.: echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc" ;;
 esac
 if [ "$app" = yes ] && [ "$os" != apple-darwin ]; then
-  fetch "diskwise-linux-$arch.AppImage"
   cp "$tmp/diskwise-linux-$arch.AppImage" "$dir/.diskwise-app.new"
   chmod 755 "$dir/.diskwise-app.new"
   mv -f "$dir/.diskwise-app.new" "$dir/diskwise-app"
   menu="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-  mkdir -p "$menu"
-  cat >"$menu/diskwise.desktop" <<DESKTOP
+  case "$dir" in
+    *[\"\`\$\\]*)
+      # Characters a menu entry's Exec= line can't carry plainly.
+      say "Installed the desktop app to $dir/diskwise-app (no app-menu entry: the folder's path has a quote, backtick, \$ or backslash in it)."
+      ;;
+    *)
+      mkdir -p "$menu"
+      cat >"$menu/diskwise.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=diskwise
 Comment=See where your disk space went
-Exec=$dir/diskwise-app
+Exec="$dir/diskwise-app"
 Terminal=false
 Categories=Utility;System;
 DESKTOP
-  say "Installed the desktop app to $dir/diskwise-app (and the app menu)."
+      say "Installed the desktop app to $dir/diskwise-app (and the app menu)."
+      ;;
+  esac
   say "AppImages need FUSE 2 on some distributions (e.g. sudo apt install libfuse2)."
 elif [ "$app" = yes ]; then
-  fetch diskwise-macos-app.zip
   apps="${DISKWISE_APP_DIR:-$HOME/Applications}"
   mkdir -p "$apps"
   rm -rf "$tmp/app" && mkdir "$tmp/app"
   ditto -x -k "$tmp/diskwise-macos-app.zip" "$tmp/app"
   [ -d "$tmp/app/diskwise.app" ] || fail "the app archive has no diskwise.app"
+  # Next to the old app first (a copy if $apps is on another volume): only
+  # once that worked does the old one go, so a failure never leaves neither.
+  rm -rf "$apps/.diskwise.app.new"
+  mv "$tmp/app/diskwise.app" "$apps/.diskwise.app.new" ||
+    fail "couldn't put the app in $apps (the old one, if any, is unchanged)"
   rm -rf "$apps/diskwise.app"
-  mv "$tmp/app/diskwise.app" "$apps/diskwise.app"
+  mv "$apps/.diskwise.app.new" "$apps/diskwise.app"
   say "Installed the desktop app to $apps/diskwise.app"
   say "The app isn't notarized: after an update, macOS may ask for Full Disk Access again."
 elif [ "$os" = apple-darwin ]; then

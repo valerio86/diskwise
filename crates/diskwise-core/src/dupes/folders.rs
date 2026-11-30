@@ -18,14 +18,11 @@ use super::{Action, Copy, Ctx, Live, full_hash, inside, private_size, rank, recl
 use crate::actions::Protection;
 use crate::model::{NodeKind, Snapshot};
 
-/// Files that differ between copies of a folder without meaning anything.
-const IGNORED: &[&str] = &[
-    ".DS_Store",
-    ".localized",
-    "Icon\r",
-    "Thumbs.db",
-    "desktop.ini",
-];
+/// Files that differ between copies of a folder without meaning anything:
+/// view settings only. Not AppleDouble `._` files (a resource fork, Finder
+/// tags) or a custom folder icon (`Icon\r`): those go with a trashed copy, so
+/// they're compared like any other file.
+const IGNORED: &[&str] = &[".DS_Store", ".localized", "Thumbs.db", "desktop.ini"];
 
 /// Don't walk folders with more entries than this (a huge tree that only
 /// *looks* duplicated isn't worth minutes of hashing).
@@ -816,7 +813,7 @@ pub(super) fn walk(root: &Path) -> Option<BTreeMap<String, Entry>> {
         for entry in std::fs::read_dir(&dir).ok()? {
             let entry = entry.ok()?;
             let name = entry.file_name().into_string().ok()?;
-            if IGNORED.contains(&name.as_str()) || name.starts_with("._") {
+            if IGNORED.contains(&name.as_str()) {
                 continue;
             }
             let path = entry.path();
@@ -1100,9 +1097,12 @@ mod tests {
         write(&d.join("a/x"), b"1");
         write(&d.join("a/.DS_Store"), b"2");
         write(&d.join("a/._x"), b"3");
+        write(&d.join("a/Icon\r"), b"4");
         let w = walk(&d).unwrap();
         assert!(w.contains_key("a") && w.contains_key("a/x"));
-        assert_eq!(w.len(), 2);
+        // AppleDouble files and custom icons hold data: compared, not skipped.
+        assert!(w.contains_key("a/._x") && w.contains_key("a/Icon\r"));
+        assert_eq!(w.len(), 4);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

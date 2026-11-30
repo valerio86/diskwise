@@ -501,18 +501,28 @@ pub fn find(
         .filter(|n| n.contained || can_store_once(&n.copies[0], &n.copies[1]))
         .flat_map(|n| n.pairs.iter().map(|m| m.second_display.as_str()))
         .collect();
+    let covered = |l: &Live| {
+        extras.iter().any(|e| inside(&l.file.path, e)) || paired.contains(l.file.path.as_str())
+    };
+    for copies in by_hash.values_mut() {
+        copies.retain(|l| !covered(l));
+    }
     // Uncompressed copies of a `.gz` join the group of what it holds.
-    let (pair_read, pair_errors) = add_archives(snap, &protection, &mut by_hash, &mut cached);
+    let (pair_read, pair_errors) = add_archives(
+        snap,
+        &protection,
+        prefs,
+        &mut by_hash,
+        &mut cached,
+        &progress,
+    );
     report.read_bytes += pair_read;
     report.errors += pair_errors;
     if let Some(path) = cache {
         cached.save(path);
     }
     for copies in by_hash.values_mut() {
-        copies.retain(|l| {
-            !extras.iter().any(|e| inside(&l.file.path, e))
-                && !paired.contains(l.file.path.as_str())
-        });
+        copies.retain(|l| !covered(l));
     }
 
     for (hash, copies) in by_hash {
@@ -569,8 +579,10 @@ where
 fn add_archives(
     snap: &Snapshot,
     protection: &Protection,
+    prefs: &Prefs,
     by_hash: &mut HashMap<String, Vec<Live>>,
     cached: &mut HashCache,
+    progress: &DupeProgress,
 ) -> (u64, u64) {
     let unchanged = |f: &LargeFile| -> Option<PathBuf> {
         if protection.reason(&f.path).is_some() {
@@ -595,12 +607,21 @@ fn add_archives(
         .iter()
         .flat_map(|(h, ls)| ls.iter().map(move |l| (l.file.path.clone(), h.clone())))
         .collect();
-    // An archive with an identical twin is a plain duplicate first: once
-    // that's settled, the next check pairs whichever is left with its contents
-    // (so one archive is never in two groups at once).
+    // An archive with an identical twin that can be acted on is a plain
+    // duplicate first: once that's settled, the next check pairs whichever
+    // is left with its contents (so one archive is never in two actionable
+    // groups at once). Twins that are hard links of it, or kept as they
+    // are, don't count: that group never changes.
     let twinned: HashSet<&str> = by_hash
         .values()
-        .filter(|ls| ls.len() > 1)
+        .filter(|ls| {
+            let open: HashSet<(u64, u64)> = ls
+                .iter()
+                .filter(|l| !prefs.is_kept(&l.file.path))
+                .map(|l| (l.file.dev, l.file.ino))
+                .collect();
+            open.len() > 1
+        })
         .flatten()
         .map(|l| l.file.path.as_str())
         .collect();
@@ -608,6 +629,14 @@ fn add_archives(
         .into_iter()
         .filter(|(a, _)| !twinned.contains(a.path.as_str()))
         .collect();
+    // Decompressing is the slow part: count it in the progress.
+    progress.total_bytes.fetch_add(
+        pairs
+            .iter()
+            .map(|(a, p)| a.size + p.iter().map(|f| f.size).sum::<u64>())
+            .sum(),
+        Ordering::Relaxed,
+    );
     let read = AtomicU64::new(0);
     let errors = AtomicU64::new(0);
     let hash_of = |f: &LargeFile, real: &Path, archive: bool| -> Option<String> {
@@ -645,10 +674,16 @@ fn add_archives(
         .par_iter()
         .flat_map_iter(|(archive, plain)| {
             let mut out = Vec::new();
+            let bytes = archive.size + plain.iter().map(|f| f.size).sum::<u64>();
+            let done = || {
+                progress.done_bytes.fetch_add(bytes, Ordering::Relaxed);
+            };
             let Some(areal) = unchanged(archive) else {
+                done();
                 return out;
             };
             let Some(ah) = hash_of(archive, &areal, true) else {
+                done();
                 return out;
             };
             // Hashes are cached even without a match, so the next check
@@ -666,6 +701,7 @@ fn add_archives(
                     });
                 }
             }
+            done();
             let matched = out.iter().any(|f| f.matched);
             out.push(Found {
                 hash: ah,
@@ -694,8 +730,18 @@ fn add_archives(
             continue;
         }
         let group = by_hash.entry(hash).or_default();
-        if group.iter().any(|l| l.file.path == f.path) {
+        // One archive per contents: two archives of the same contents differ
+        // byte for byte, and neither is a copy of the other.
+        if group
+            .iter()
+            .any(|l| l.file.path == f.path || (archive && l.compressed))
+        {
             continue;
+        }
+        // Storage sharing was only looked up for groups of two or more.
+        for l in group.iter_mut().filter(|l| l.private.is_none()) {
+            l.private = private_size(&l.real);
+            l.can_clone = crate::platform::can_clone(&l.real);
         }
         group.push(Live {
             private: private_size(&real),
@@ -721,10 +767,15 @@ fn build_group(
         .unwrap_or(&live[0])
         .file
         .size;
+    // One file reached by two paths (a bind mount): not two copies.
+    let mut seen: HashMap<(u64, u64), u32> = HashMap::new();
+    for l in &live {
+        *seen.entry((l.file.dev, l.file.ino)).or_default() += 1;
+    }
     let copies: Vec<(Copy, u64, bool)> = live
         .into_iter()
         .map(|l| {
-            let (frees, shared) = if l.file.nlink > 1 {
+            let (frees, shared) = if l.file.nlink > 1 || seen[&(l.file.dev, l.file.ino)] > 1 {
                 // Deleting one name of a hard-linked file frees nothing.
                 (0, Some(Shared::HardLink))
             } else {
@@ -830,6 +881,7 @@ fn assign_actions(copies: &mut [Copy], ctx: &Ctx) {
         .iter()
         .any(|s| keeper_path == *s || inside(&keeper_path, s));
     let keeper_in_downloads = in_downloads(&keeper_path, home_base);
+    let keeper_compressed = copies[0].compressed;
     for c in &mut copies[1..] {
         let (dev, can_clone) = (&c.dev, &c.can_clone);
         c.synced = ctx
@@ -844,7 +896,9 @@ fn assign_actions(copies: &mut [Copy], ctx: &Ctx) {
             // Deleting or replacing it would reach every synced device.
             Action::Review
         } else if (is_named_copy(&keeper_path, &c.path)
-            || gz::side_by_side(&keeper_path, &c.path)
+            // The uncompressed file next to the archive kept (never the
+            // other way round: then nothing says which is the stray).
+            || (keeper_compressed && !c.compressed && gz::side_by_side(&keeper_path, &c.path))
             || (in_downloads(&c.path, home_base) && !keeper_in_downloads))
             && c.reference.is_none()
         {
@@ -852,7 +906,7 @@ fn assign_actions(copies: &mut [Copy], ctx: &Ctx) {
             // a download that was since filed somewhere else (apps rarely use
             // files in Downloads), unless something may refer to it.
             Action::Trash
-        } else if *dev == keeper_dev && *can_clone && !gz::mixed(&keeper_path, &c.path) {
+        } else if *dev == keeper_dev && *can_clone && !keeper_compressed && !c.compressed {
             Action::StoreOnce
         } else {
             Action::Review
@@ -997,7 +1051,8 @@ pub fn can_store_once(keeper: &Copy, copy: &Copy) -> bool {
     copy.can_clone
         && copy.dev == keeper.dev
         && copy.frees > 0
-        && !gz::mixed(&keeper.path, &copy.path)
+        && !keeper.compressed
+        && !copy.compressed
 }
 
 /// Space freed by acting on every extra copy that isn't kept as it is.
@@ -1807,7 +1862,9 @@ mod tests {
                 mtime: 1,
                 created: 1,
                 dev: 1,
-                ino: path.len() as u64,
+                ino: path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+                    (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+                }),
                 nlink: 1,
             },
             real: PathBuf::from(path),

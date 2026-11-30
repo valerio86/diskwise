@@ -5,8 +5,10 @@
 //!
 //! A name match alone is never enough (a file can share the name and differ):
 //! the size gzip records in its last 4 bytes rules most pairs out cheaply,
-//! then the archive is decompressed and hashed. Only gzip, and only a single
-//! file (`.tar.gz` holds many).
+//! then the archive is decompressed and hashed. Only gzip, only a single
+//! file (`.tar.gz` holds many), and in effect only single-member gzip: a
+//! multi-member one (bgzip, pigz, concatenated) records just its last
+//! member's size, so the cheap size check rules it out.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -28,12 +30,6 @@ pub(crate) fn stem(name: &str) -> Option<&str> {
 
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
-}
-
-/// Whether one of `a` and `b` is a `.gz` and the other isn't: such a pair is
-/// compared through the archive's contents, and can never share storage.
-pub fn mixed(a: &str, b: &str) -> bool {
-    stem(file_name(a)).is_some() != stem(file_name(b)).is_some()
 }
 
 /// Whether `copy` and `keeper` are a file and its `.gz` in the same folder.
@@ -224,6 +220,8 @@ mod tests {
             copy: ga.copies[1].path.clone(),
             folder: false,
             partial: false,
+            keeper_compressed: true,
+            copy_compressed: false,
         };
         act::check(&snap, &protection, &t).unwrap();
         let none = |_: &Path| -> Result<(), String> { Err("no".into()) };
@@ -270,8 +268,6 @@ mod tests {
         assert_eq!(stem("logs.tar.gz"), None);
         assert_eq!(stem(".gz"), None);
         assert_eq!(stem("scan.tif"), None);
-        assert!(mixed("/a/x.tif", "/b/x.tif.gz"));
-        assert!(!mixed("/a/x.tif.gz", "/b/x.tif.gz"));
         assert!(side_by_side("/a/x.tif.gz", "/a/x.tif"));
         assert!(side_by_side("/a/x.tif", "/a/x.tif.gz"));
         assert!(!side_by_side("/a/x.tif.gz", "/b/x.tif"));

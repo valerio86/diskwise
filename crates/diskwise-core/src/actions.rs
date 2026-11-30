@@ -207,6 +207,17 @@ impl Protection {
             Some(format!(
                 "{path} is a home folder. diskwise won't move it to the Trash."
             ))
+        } else if self
+            .home_bases
+            .iter()
+            .chain(&self.homes)
+            .chain(&self.own_home)
+            .any(|h| h == path || inside(h, path))
+        {
+            // /var/home (Silverblue's home base), /Volumes/Ext/Users, /data/home…
+            Some(format!(
+                "{path} holds home folders. diskwise won't move it to the Trash."
+            ))
         } else {
             self.system.iter().find(|s| path == **s || inside(path, s)).map(|sys| {
                 format!(
@@ -276,6 +287,27 @@ fn passwd_homes(passwd: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `display` is written exactly as the scan has it (no `//`, `/./`
+/// or trailing slash): protection compares paths as strings.
+pub fn written_as_scanned(snap: &Snapshot, display: &str) -> bool {
+    snap.locate(display)
+        .is_some_and(|idx| snap.path_of(&idx) == display)
+}
+
+/// Refuse if a folder above `real` (an on-disk path) is no longer what was
+/// scanned: e.g. replaced by a symlink since, which would make an action land
+/// somewhere else. The scan root is canonical and the walk never follows
+/// links, so every scanned item's parent is its own canonical path.
+pub fn same_folders_above(real: &str, display: &str) -> Result<(), String> {
+    let parent = Path::new(real).parent().unwrap_or(Path::new("/"));
+    match std::fs::canonicalize(parent) {
+        Ok(c) if c == parent => Ok(()),
+        _ => Err(format!(
+            "A folder above {display} has moved or changed since the scan. Scan again first."
+        )),
+    }
+}
+
 /// Every reason not to move `display` to the Trash right now, checked in one
 /// place for the TUI and the desktop app alike: the item must be in the scan
 /// (and not the scan root itself), not protected, named exactly, and still
@@ -284,6 +316,12 @@ pub fn check_trash(snap: &Snapshot, display: &str, protection: &Protection) -> R
     let Some(idx) = snap.locate(display) else {
         return Err(format!("{display} isn't in the scan."));
     };
+    if snap.path_of(&idx) != display {
+        return Err(format!(
+            "{display} isn't written the way the scan has it ({}).",
+            snap.path_of(&idx)
+        ));
+    }
     if idx.is_empty() {
         return Err(format!(
             "{display} is the folder that was scanned. diskwise only moves things inside it."
@@ -306,6 +344,7 @@ pub fn check_trash(snap: &Snapshot, display: &str, protection: &Protection) -> R
         return Err("This scan came from another operating system, so its paths don't refer to this machine.".into());
     }
     let real = snap.real_path(display);
+    same_folders_above(&real, display)?;
     let meta = std::fs::symlink_metadata(&real).map_err(|_| {
         format!("{display} isn't there any more. Scan again to see the current state.")
     })?;
@@ -481,6 +520,11 @@ mod tests {
             "any folder directly in a home base"
         );
         assert!(p.reason("/var/home/v/proj").is_none());
+        // Folders that hold home folders, at any depth.
+        assert!(p.reason("/var/home").is_some());
+        let q = Protection::new(&LINUX, vec!["/data/home/v".into()]);
+        assert!(q.reason("/data/home").is_some());
+        assert!(q.reason("/data/other").is_none());
         assert!(p.in_home("/var/home/v/proj"));
         assert!(!p.in_home("/srv/share"));
         assert_eq!(
@@ -511,6 +555,28 @@ mod tests {
         );
         assert!(check_trash(&s, &format!("{r}/a/b"), &p).is_ok());
         assert!(check_trash(&s, &format!("{r}/a/g"), &p).is_ok());
+        // Only written exactly as scanned (protection compares strings).
+        for odd in [
+            format!("{r}/a//b"),
+            format!("{r}//a/b"),
+            format!("{r}/a/b/"),
+        ] {
+            assert!(
+                check_trash(&s, &odd, &p).unwrap_err().contains("written"),
+                "{odd}"
+            );
+        }
+        // A folder above swapped for a link since the scan: the move would
+        // land elsewhere.
+        std::fs::rename(root.join("a"), root.join("moved")).unwrap();
+        std::os::unix::fs::symlink(root.join("moved"), root.join("a")).unwrap();
+        assert!(
+            check_trash(&s, &format!("{r}/a/b"), &p)
+                .unwrap_err()
+                .contains("folder above")
+        );
+        std::fs::remove_file(root.join("a")).unwrap();
+        std::fs::rename(root.join("moved"), root.join("a")).unwrap();
         // Changed since the scan: a file of a different size.
         std::fs::write(root.join("a/g"), vec![0u8; 80]).unwrap();
         assert!(

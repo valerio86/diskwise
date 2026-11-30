@@ -39,6 +39,19 @@ pub struct Target {
     /// copy whose every file is also in the keeper.
     #[serde(default)]
     pub partial: bool,
+    /// Which side is a `.gz` matched by its decompressed contents (compared
+    /// through them, and never stored once).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeper_compressed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copy_compressed: bool,
+}
+
+impl Target {
+    /// One side is an archive of the other's contents.
+    pub fn compressed(&self) -> bool {
+        self.keeper_compressed || self.copy_compressed
+    }
 }
 
 /// What an action did.
@@ -153,6 +166,8 @@ pub fn plan(copies: &[super::Copy], folder: bool, partial: bool) -> GroupPlan {
                 copy: c.path.clone(),
                 folder,
                 partial,
+                keeper_compressed: copies[0].compressed,
+                copy_compressed: c.compressed,
             },
             how,
             bytes: c.frees,
@@ -178,8 +193,26 @@ pub fn check(snap: &Snapshot, protection: &Protection, t: &Target) -> Result<(),
     if let Some(reason) = protection.reason(&t.copy) {
         return Err(reason);
     }
+    for p in [&t.copy, &t.keeper] {
+        if !crate::actions::written_as_scanned(snap, p) {
+            return Err(format!("{p} isn't written the way the scan has it."));
+        }
+    }
     let changed = |p: &str| format!("{p} has changed since the scan. Scan again first.");
     let (copy, keeper) = (real(snap, &t.copy), real(snap, &t.keeper));
+    for (display, path) in [(&t.copy, &copy), (&t.keeper, &keeper)] {
+        crate::actions::same_folders_above(&path.display().to_string(), display)?;
+    }
+    // Two paths to one object (a bind mount, a folder reached twice): acting
+    // on the "copy" would take the keeper with it.
+    if let (Ok(a), Ok(b)) = (fs::symlink_metadata(&copy), fs::symlink_metadata(&keeper))
+        && (a.dev(), a.ino()) == (b.dev(), b.ino())
+    {
+        return Err(format!(
+            "{} and {} are the same item reached by two paths, not two copies.",
+            t.copy, t.keeper
+        ));
+    }
     if t.partial {
         // Cheap checks only: `apply` compares the two folders (once) itself.
         for p in [&t.copy, &t.keeper] {
@@ -220,17 +253,16 @@ pub fn check(snap: &Snapshot, protection: &Protection, t: &Target) -> Result<(),
             return Err(changed(display));
         }
     }
-    // A file and its `.gz` are compared by what the archive holds.
-    let mixed = gz::mixed(&t.copy, &t.keeper);
-    let hash = |p: &Path, d: &str| {
-        let h = if mixed && gz::stem(d.rsplit('/').next().unwrap_or(d)).is_some() {
+    // An archive matched by its contents is compared through them.
+    let hash = |p: &Path, d: &str, compressed: bool| {
+        let h = if compressed {
             gz::contents_hash(p)
         } else {
             full_hash(p)
         };
         h.map_err(|e| format!("Couldn't read {d}: {e}"))
     };
-    if hash(&copy, &t.copy)? != hash(&keeper, &t.keeper)? {
+    if hash(&copy, &t.copy, t.copy_compressed)? != hash(&keeper, &t.keeper, t.keeper_compressed)? {
         return Err(format!(
             "{} is no longer identical to {}.",
             t.copy, t.keeper
@@ -260,9 +292,9 @@ pub fn apply(
             Ok(Done::default())
         }
         How::StoreOnce => {
-            if gz::mixed(&t.copy, &t.keeper) {
+            if t.compressed() {
                 return Err(format!(
-                    "{} and {} are a file and its .gz: they can't share storage.",
+                    "{} and {} hold the same contents, one compressed: they can't share storage.",
                     t.copy, t.keeper
                 ));
             }
@@ -463,8 +495,12 @@ fn store_once_file(keeper: &Path, copy: &Path) -> Result<bool, String> {
         .and_then(|n| n.to_str())
         .ok_or_else(|| format!("{}: unusual name", copy.display()))?;
     let tmp = copy.with_file_name(format!(".{name}.diskwise-{}", std::process::id()));
+    // Only a file this call made is ever removed (never one that was already
+    // at that name: cloning onto it fails, and it must stay).
+    let mut made = false;
     let result = (|| {
         crate::platform::clone_file(keeper, &tmp).map_err(|e| format!("cloning: {e}"))?;
+        made = true;
         copy_metadata(&meta, copy, &tmp).map_err(|e| format!("carrying over details: {e}"))?;
         let (a, b) = (full_hash(&tmp), full_hash(copy));
         match (a, b) {
@@ -473,7 +509,9 @@ fn store_once_file(keeper: &Path, copy: &Path) -> Result<bool, String> {
         }
         fs::rename(&tmp, copy).map_err(|e| format!("replacing: {e}"))
     })();
-    if result.is_err() {
+    if result.is_err() && made {
+        // It may carry the copy's lock (uchg) by now.
+        let _ = crate::platform::clear_flags(&tmp);
         let _ = fs::remove_file(&tmp);
     }
     result
@@ -561,6 +599,8 @@ mod tests {
             copy: d.join(copy).display().to_string(),
             folder,
             partial: false,
+            keeper_compressed: false,
+            copy_compressed: false,
         }
     }
 
@@ -797,6 +837,35 @@ mod tests {
         // Keeper and copy the same path, or nested: refused.
         let same = target(&d, "keep/a.bin", "keep/a.bin", false);
         assert!(check(&snap, &protection(), &same).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn one_file_by_two_paths_and_a_stray_temp_name() {
+        let d = dir("sameobj");
+        let a = content(4, 2 << 20);
+        write(&d.join("keep/a.bin"), &a);
+        fs::create_dir_all(d.join("copy")).unwrap();
+        fs::hard_link(d.join("keep/a.bin"), d.join("copy/a.bin")).unwrap();
+        let snap = scan(&d);
+        let t = target(&d, "keep/a.bin", "copy/a.bin", false);
+        let err = check(&snap, &protection(), &t).unwrap_err();
+        assert!(err.contains("same item"), "{err}");
+        fs::remove_dir_all(&d).unwrap();
+
+        // Store once never deletes a file it didn't make, even one sitting
+        // at its temporary name.
+        let d = dir("straytmp");
+        write(&d.join("keep/a.bin"), &a);
+        write(&d.join("copy/a.bin"), &a);
+        let stray = d.join(format!("copy/.a.bin.diskwise-{}", std::process::id()));
+        write(&stray, b"someone else's");
+        let snap = scan(&d);
+        let t = target(&d, "keep/a.bin", "copy/a.bin", false);
+        if crate::platform::can_clone(&d) {
+            assert!(apply(&snap, &protection(), &t, How::StoreOnce, &no_trash).is_err());
+        }
+        assert_eq!(fs::read(&stray).unwrap(), b"someone else's");
         fs::remove_dir_all(&d).unwrap();
     }
 

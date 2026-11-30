@@ -264,16 +264,24 @@ function showAccessDialog() {
           try {
             await invoke("open_full_disk_access");
           } catch (e) {
+            // Settings didn't open: keep this button, to try again.
             toast(String(e));
+            return;
           }
           waitForAccess();
           // Next: start again, which is when macOS applies the permission.
-          const reopen = h(
-            "button",
-            { type: "button", class: "btn primary", onclick: () => invoke("relaunch").catch((e) => toast(String(e))) },
-            "Reopen diskwise",
+          // "Open Privacy settings" stays (as a plain button) in case they
+          // closed System Settings too soon.
+          if ($("fda-reopen")) return;
+          const open = $("dialog-actions").lastElementChild;
+          open.classList.remove("primary");
+          open.after(
+            h(
+              "button",
+              { type: "button", id: "fda-reopen", class: "btn primary", onclick: () => invoke("relaunch").catch((e) => toast(String(e))) },
+              "Reopen diskwise",
+            ),
           );
-          $("dialog-actions").lastElementChild.replaceWith(reopen);
         },
       },
       "Open Privacy settings",
