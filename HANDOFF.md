@@ -64,14 +64,24 @@ overconfident). No reason to prefer one; `auto` (Apple if available, else
 Ollama) stays.
 
 **Open, roughly by value:**
-1. **Release v0.2.2** once the release workflow's manual run (arm64 Linux
-   app) is green, then have the user try the Reopen button from the
-   released app (a repo run inherits Terminal's access).
-2. **Small:** the duplicate check's progress total doesn't include
-   decompressing archives (the bar can sit at 100% briefly); a hands-on look
-   at a `.gz` pair in the TUI and desktop Duplicates.
-3. **No code review yet** of the `.gz` pairs and the wording move (every
-   earlier milestone had one; worth doing before the release).
+1. **v0.2.2 released (2026-11-30)** with everything above plus the 14th and
+   15th reviews' fixes (the diff since v0.2.1, and a whole-file review of
+   everything that removes or installs files: actions.rs, dupes/act.rs,
+   dupes/folders.rs, schedule.rs, access.rs, install.sh). All 19 findings
+   fixed: Trash paths must be written exactly as scanned and refuse a folder
+   above that changed since the scan (`actions::written_as_scanned`,
+   `same_folders_above`); folders holding homes are protected at any depth;
+   two paths to one file are never two copies; folder copies compare `._`
+   files and `Icon\r`; store once only removes temp files it made;
+   `.gz` pairs use `Copy.compressed`/`Target.{keeper,copy}_compressed`, not
+   names; Run now cleans its marker on failure; systemd `$` escaping;
+   install.sh downloads everything first and swaps the macOS app safely.
+   **Have the user try** the Reopen button in the released app.
+2. **Small:** a hands-on look at a `.gz` pair in the TUI and desktop
+   Duplicates; a locked (uchg) copy can't be stored once (now cleaned up,
+   but the message could say "locked").
+3. **Bigger:** whole-file reviews of the rest (scan, rules, explain, the two
+   UIs) haven't been done since their milestone reviews.
 4. **Bigger:** server features (per-user breakdowns; generic rules for
    shares like `/srv`); space held by APFS/btrfs/ZFS snapshots isn't
    measured; the btrfs/XFS reflink ("store once") code has never run on a
