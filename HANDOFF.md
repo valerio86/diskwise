@@ -1,7 +1,7 @@
 # diskwise — handoff
 
-State of the project as of 2026-11-29 evening (v0.2.1 released; all pushed;
-CI green), written so a new session can pick up without the conversation
+State of the project as of 2026-11-30 (v0.2.1 released; main has unreleased
+work, see "Open" below), written so a new session can pick up without the conversation
 that built it. README.md covers
 what diskwise does and how to use it; this file covers how to work on it and
 what's next.
@@ -30,9 +30,10 @@ it (skips cleanly without a terminal); the desktop app's first-launch dialog
 (app.js `checkAccess`/`showAccessDialog`, polls every 3 s, "Not now" stored
 in localStorage, the "couldn't be read" line links to it). **Confirmed by the user (2026-11-29):** the link lands on the Full Disk
 Access list itself, and the installer's question works in a real terminal.
-**Still unverified:** whether access granted while the app is running is
-seen without a relaunch (the dialog says to reopen if not); testable only
-from a released app, since one run from the repo inherits Terminal's access. Its
+**Answered by the user (2026-11-30):** access granted while the app runs is
+*not* seen until it's relaunched. So the dialog now says so, and after
+"Open Privacy settings" its main button becomes "Reopen diskwise" (command
+`relaunch` → `app.restart()`; unreleased, untested in a real bundle). Its
 review (13th) is fixed: the dialog never takes over another open dialog,
 the installer reveals `$apps/diskwise.app`, skips the question when the
 terminal already has access, and never fails the install over Finder;
@@ -40,27 +41,37 @@ terminal already has access, and never fails the install over Finder;
 wrong app) and maps the job's program to its `.app`; polling is one check
 at a time; the Linux link explains itself.
 
+**Done on main since v0.2.1 (unreleased):** US spelling throughout; Linux
+desktop app for arm64 (`app-linux` matrix: ubuntu-22.04 + ubuntu-22.04-arm →
+`diskwise-linux-{x86_64,aarch64}.AppImage`, `diskwise-linux-{amd64,arm64}.deb`;
+`install.sh --app` picks by `uname -m`); "Keep as is" on a duplicate copy
+refreshes Over time at once (TUI and desktop); Trash plan/result wording in
+one place (`diskwise_core::wording`); the Reopen button above; and
+**uncompressed copies of a `.gz`** (`dupes/gz.rs`): `foo.tif` holding what
+`foo.tif.gz` holds joins that contents' duplicate group. The scan keeps
+name pairs as candidates (`gz::paired`), `find` checks gzip's size trailer,
+then the decompressed hash (cached under `<path>\0gunzip`). Policy agreed
+with the user after seeing their 6 real pairs (2 more shared the name but
+differed): keep the archive; Trash the uncompressed copy next to it or in
+Downloads; elsewhere it's the user's call; never store once between the two
+(`gz::mixed`, also refused in `act::apply`). An archive with an identical
+twin is left to the plain duplicate check. On the user's home all 6 came
+out as agreed. Gzip only (`.tar.gz` excluded).
+
+**Apple's on-device model (2026-11-30):** the user ran the eval with Apple
+Intelligence on: "pretty much the same" as qwen2.5:7b (11/15 categories, 0
+overconfident). No reason to prefer one; `auto` (Apple if available, else
+Ollama) stays.
+
 **Open, roughly by value:**
-1. **Apple's on-device model has never answered.** Apple Intelligence is off
-   on the user's Mac (it downloads several GB). When it's on:
-   `diskwise explain --backend apple --eval` and compare with qwen2.5:7b
-   (11/15 categories, 0 overconfident).
-2. **Have the user try the desktop app's first-launch dialog** from the
-   released v0.2.1 app (does it notice access without a relaunch?).
-3. **Small, done 2026-11-29 (not yet run in CI):** Linux desktop app for arm64
-   (`app-linux` is a matrix: ubuntu-22.04 + ubuntu-22.04-arm →
-   `diskwise-linux-{x86_64,aarch64}.AppImage`, `diskwise-linux-{amd64,arm64}.deb`;
-   `install.sh --app` picks by `uname -m`); "Keep as is" on a duplicate copy
-   refreshes Over time at once (TUI and desktop); the Trash plan/result
-   wording lives once in `diskwise_core::wording`. US spelling throughout.
-   **Still open:** a file that's an uncompressed copy of a `.gz` (e.g.
-   `foo.tif` next to, or elsewhere from, `foo.tif.gz`). Real cases on the
-   user's home: 8 name matches, 6 truly identical (gzip's ISIZE trailer
-   matches the size, then decompress + hash confirms), ~0.6 GB; 2 share the
-   name but differ, so a name match alone is never enough. 4 sit next to
-   their `.gz` in project `originals/frames` folders, 2 are in Downloads with
-   the `.gz` in a project. Needs the user's policy (which copy to suggest
-   removing) before building; likely home: the duplicates check.
+1. **Release v0.2.2** once the release workflow's manual run (arm64 Linux
+   app) is green, then have the user try the Reopen button from the
+   released app (a repo run inherits Terminal's access).
+2. **Small:** the duplicate check's progress total doesn't include
+   decompressing archives (the bar can sit at 100% briefly); a hands-on look
+   at a `.gz` pair in the TUI and desktop Duplicates.
+3. **No code review yet** of the `.gz` pairs and the wording move (every
+   earlier milestone had one; worth doing before the release).
 4. **Bigger:** server features (per-user breakdowns; generic rules for
    shares like `/srv`); space held by APFS/btrfs/ZFS snapshots isn't
    measured; the btrfs/XFS reflink ("store once") code has never run on a
