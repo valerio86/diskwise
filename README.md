@@ -248,9 +248,14 @@ deletes nothing.
   BLAKE3 hash. Full hashes are cached (`~/Library/Caches/diskwise`,
   `~/.cache/diskwise` on Linux), so reruns only read files that changed.
 - Copied **folders** are reported once, at their top, not as hundreds of files.
+- An **uncompressed copy of a `.gz`** (`scan.tif` holding exactly what
+  `scan.tif.gz` does, next to it or anywhere else) counts as a copy too. The
+  name only says where to look: the size gzip records, then the decompressed
+  contents' hash, must match. The archive is suggested as the one to keep;
+  a file and its `.gz` can never be stored once.
 - Each extra copy gets a suggested action you can change:
   - **Trash**: a clear stray copy (next to the kept one as "copy", "(1)",
-    "_1", or left in Downloads while the kept one is elsewhere).
+    "_1" or as its `.gz`, or left in Downloads while the kept one is elsewhere).
   - **Store once**: when in doubt. The copy is replaced by a clone of the kept
     one (APFS, btrfs, XFS): both paths keep working, the contents are stored
     once, and the copy keeps its own tags, permissions and dates.

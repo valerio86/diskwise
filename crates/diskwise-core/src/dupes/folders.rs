@@ -258,6 +258,7 @@ pub(super) fn find(
                     dev: meta.dev(),
                     can_clone: crate::platform::can_clone(&real),
                     reference: None,
+                    compressed: false,
                 };
                 Some((copy, meta.dev(), crate::platform::can_clone(&real)))
             })
@@ -441,6 +442,7 @@ fn with_action(snap: &Snapshot, mut n: NearFolders, ctx: &Ctx) -> NearFolders {
         dev: dev(real),
         can_clone: crate::platform::can_clone(real),
         reference: None,
+        compressed: false,
     };
     n.copies = vec![copy(&n.a, &ra, 0), copy(&n.b, &rb, n.reclaimable)];
     let synced = ctx.synced.iter().any(|s| n.b == *s || inside(&n.b, s));

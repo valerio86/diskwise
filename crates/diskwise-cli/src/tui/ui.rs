@@ -1431,6 +1431,7 @@ fn draw_dupe_details(f: &mut Frame, app: &App, area: Rect) {
         let note = match c.shared {
             _ if c.synced && i > 0 => "  (synced folder)",
             _ if c.reference.is_some() && i > 0 => "  (may be referred to)",
+            _ if c.compressed => "  (compressed .gz)",
             Some(diskwise_core::dupes::Shared::HardLink) => "  (hard link)",
             Some(diskwise_core::dupes::Shared::Clone) => "  (partly shared)",
             None => "",

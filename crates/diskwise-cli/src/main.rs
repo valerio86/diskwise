@@ -1543,7 +1543,7 @@ fn print_dupes(r: &diskwise_core::dupes::Report, top: usize) {
         );
         println!("The first path of each group is the suggested one to keep. For the others:");
         println!(
-            "  trash       a stray copy: next to it as \"copy\", \"(1)\", \"_1\", or left in Downloads"
+            "  trash       a stray copy: next to it as \"copy\", \"(1)\", \"_1\" or as its .gz, or left in Downloads"
         );
         println!(
             "  store once  in doubt (or shared with a folder that's mostly the same): becomes a clone, so both"
@@ -1627,6 +1627,7 @@ fn print_dupes(r: &diskwise_core::dupes::Report, top: usize) {
             let mark = mark(i, c.action);
             let note = match c.shared {
                 _ if i > 0 && c.reference.is_some() => "  (something may refer to it)",
+                _ if c.compressed => "  (compressed: holds the same contents)",
                 Some(Shared::HardLink) => "  (hard link: frees nothing)",
                 Some(Shared::Clone) if c.frees == 0 => "  (clone: frees nothing)",
                 Some(Shared::Clone) => "  (partly shared with another file)",

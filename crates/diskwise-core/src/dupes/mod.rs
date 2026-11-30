@@ -35,6 +35,7 @@ pub const DEFAULT_MIN_SIZE: u64 = 1 << 20;
 
 pub mod act;
 mod folders;
+pub(crate) mod gz;
 pub mod prefs;
 pub(crate) mod refs;
 pub use folders::{FolderGroup, NearFolders};
@@ -159,14 +160,16 @@ pub(crate) fn collect_in(
 }
 
 /// Keep only files whose size another candidate shares (the rest can't have a
-/// duplicate), or that are another version of a candidate (`versions`).
+/// duplicate), that are another version of a candidate (`versions`), or that
+/// are a `.gz` and a file named like its contents (`gz`).
 pub(crate) fn keep_size_collisions(files: &mut Vec<LargeFile>) {
     let mut counts: HashMap<u64, u32> = HashMap::new();
     for f in files.iter() {
         *counts.entry(f.size).or_default() += 1;
     }
     let versions = crate::versions::sharing_a_key(files);
-    files.retain(|f| counts[&f.size] > 1 || versions.contains(&f.path));
+    let paired = gz::paired(files);
+    files.retain(|f| counts[&f.size] > 1 || versions.contains(&f.path) || paired.contains(&f.path));
     files.sort_by(|a, b| a.path.cmp(&b.path));
 }
 
@@ -222,6 +225,10 @@ pub struct Copy {
     /// Trash: "store once" keeps the path working.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    /// A `.gz` whose decompressed contents are the other copies' (it's
+    /// smaller, and can't share storage with them).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compressed: bool,
 }
 
 /// What diskwise suggests for an extra copy.
@@ -321,6 +328,8 @@ struct Live {
     private: Option<u64>,
     /// Whether its filesystem can make clones (APFS, btrfs, XFS).
     can_clone: bool,
+    /// A `.gz` matched by its decompressed contents.
+    compressed: bool,
 }
 
 /// Find exact duplicates among a snapshot's candidates. `cache` is a path to the
@@ -370,6 +379,7 @@ pub fn find(
             same.then(|| Live {
                 private: None,
                 can_clone: false,
+                compressed: false,
                 file: f.clone(),
                 real,
             })
@@ -456,9 +466,6 @@ pub fn find(
                 l.can_clone = crate::platform::can_clone(&l.real);
             }
         });
-    if let Some(path) = cache {
-        cached.save(path);
-    }
 
     let ref_index = refs::RefIndex::new(snap, &protection);
     let ctx = Ctx {
@@ -494,6 +501,13 @@ pub fn find(
         .filter(|n| n.contained || can_store_once(&n.copies[0], &n.copies[1]))
         .flat_map(|n| n.pairs.iter().map(|m| m.second_display.as_str()))
         .collect();
+    // Uncompressed copies of a `.gz` join the group of what it holds.
+    let (pair_read, pair_errors) = add_archives(snap, &protection, &mut by_hash, &mut cached);
+    report.read_bytes += pair_read;
+    report.errors += pair_errors;
+    if let Some(path) = cache {
+        cached.save(path);
+    }
     for copies in by_hash.values_mut() {
         copies.retain(|l| {
             !extras.iter().any(|e| inside(&l.file.path, e))
@@ -548,13 +562,165 @@ where
     m.into_values().filter(|g| g.len() > 1).collect()
 }
 
+/// Match `.gz` candidates with the files named like their contents (see
+/// `gz`), and add each archive to the group of the contents it holds (the
+/// uncompressed file too, if no other copy put it in one). Returns the bytes
+/// read and the files that couldn't be.
+fn add_archives(
+    snap: &Snapshot,
+    protection: &Protection,
+    by_hash: &mut HashMap<String, Vec<Live>>,
+    cached: &mut HashCache,
+) -> (u64, u64) {
+    let unchanged = |f: &LargeFile| -> Option<PathBuf> {
+        if protection.reason(&f.path).is_some() {
+            return None;
+        }
+        let real = PathBuf::from(snap.real_path(&f.path));
+        let m = std::fs::symlink_metadata(&real).ok()?;
+        (m.is_file()
+            && m.len() == f.size
+            && m.mtime() == f.mtime
+            && m.ino() == f.ino
+            && m.dev() == f.dev)
+            .then_some(real)
+    };
+    let files: Vec<&LargeFile> = snap.large_files.iter().collect();
+    let pairs = gz::pairs(&files, |f| unchanged(f).and_then(|r| gz::trailer_size(&r)));
+    if pairs.is_empty() {
+        return (0, 0);
+    }
+    // Already hashed (as a duplicate candidate): path → hash.
+    let known: HashMap<String, String> = by_hash
+        .iter()
+        .flat_map(|(h, ls)| ls.iter().map(move |l| (l.file.path.clone(), h.clone())))
+        .collect();
+    // An archive with an identical twin is a plain duplicate first: once
+    // that's settled, the next check pairs whichever is left with its contents
+    // (so one archive is never in two groups at once).
+    let twinned: HashSet<&str> = by_hash
+        .values()
+        .filter(|ls| ls.len() > 1)
+        .flatten()
+        .map(|l| l.file.path.as_str())
+        .collect();
+    let pairs: Vec<_> = pairs
+        .into_iter()
+        .filter(|(a, _)| !twinned.contains(a.path.as_str()))
+        .collect();
+    let read = AtomicU64::new(0);
+    let errors = AtomicU64::new(0);
+    let hash_of = |f: &LargeFile, real: &Path, archive: bool| -> Option<String> {
+        let key = if archive {
+            gz::cache_key(&f.path)
+        } else {
+            f.path.clone()
+        };
+        if !archive && let Some(h) = known.get(&f.path) {
+            return Some(h.clone());
+        }
+        if let Some(h) = cached.get_key(&key, f) {
+            return Some(h.to_string());
+        }
+        read.fetch_add(f.size, Ordering::Relaxed);
+        let h = if archive {
+            gz::contents_hash(real)
+        } else {
+            full_hash(real)
+        };
+        h.inspect_err(|_| {
+            errors.fetch_add(1, Ordering::Relaxed);
+        })
+        .ok()
+    };
+    struct Found<'a> {
+        hash: String,
+        file: &'a LargeFile,
+        real: PathBuf,
+        archive: bool,
+        /// For an archive: whether any file matched its contents.
+        matched: bool,
+    }
+    let found: Vec<Found> = pairs
+        .par_iter()
+        .flat_map_iter(|(archive, plain)| {
+            let mut out = Vec::new();
+            let Some(areal) = unchanged(archive) else {
+                return out;
+            };
+            let Some(ah) = hash_of(archive, &areal, true) else {
+                return out;
+            };
+            // Hashes are cached even without a match, so the next check
+            // needn't read (or decompress) the same files again.
+            for p in plain {
+                if let Some(real) = unchanged(p)
+                    && let Some(h) = hash_of(p, &real, false)
+                {
+                    out.push(Found {
+                        matched: h == ah,
+                        hash: h,
+                        file: p,
+                        real,
+                        archive: false,
+                    });
+                }
+            }
+            let matched = out.iter().any(|f| f.matched);
+            out.push(Found {
+                hash: ah,
+                file: archive,
+                real: areal,
+                archive: true,
+                matched,
+            });
+            out
+        })
+        .collect();
+    for Found {
+        hash,
+        file: f,
+        real,
+        archive,
+        matched,
+    } in found
+    {
+        if archive {
+            cached.insert_key(gz::cache_key(&f.path), f, &real, &hash);
+        } else if !known.contains_key(&f.path) {
+            cached.insert(f, &real, &hash);
+        }
+        if !matched {
+            continue;
+        }
+        let group = by_hash.entry(hash).or_default();
+        if group.iter().any(|l| l.file.path == f.path) {
+            continue;
+        }
+        group.push(Live {
+            private: private_size(&real),
+            can_clone: crate::platform::can_clone(&real),
+            compressed: archive,
+            file: f.clone(),
+            real,
+        });
+    }
+    (read.into_inner(), errors.into_inner())
+}
+
 fn build_group(
     hash: String,
     live: Vec<Live>,
     ctx: &Ctx,
     keep_first: &dyn Fn(&str) -> bool,
 ) -> Group {
-    let size = live[0].file.size;
+    // The contents' size (a `.gz` copy is smaller on disk).
+    let size = live
+        .iter()
+        .find(|l| !l.compressed)
+        .unwrap_or(&live[0])
+        .file
+        .size;
     let copies: Vec<(Copy, u64, bool)> = live
         .into_iter()
         .map(|l| {
@@ -579,6 +745,7 @@ fn build_group(
                 dev: l.file.dev,
                 can_clone: l.can_clone,
                 reference: None,
+                compressed: l.compressed,
             };
             (copy, l.file.dev, l.can_clone)
         })
@@ -638,6 +805,8 @@ fn rank(
         keep_first(&b.0.path)
             .cmp(&keep_first(&a.0.path))
             .then_with(|| score[&b.0.path].cmp(&score[&a.0.path]))
+            // The archive over its uncompressed copy: the compact original.
+            .then_with(|| b.0.compressed.cmp(&a.0.compressed))
             .then_with(|| marked.contains(&a.0.path).cmp(&marked.contains(&b.0.path)))
             .then_with(|| shared(&b.0).cmp(&shared(&a.0)))
             .then_with(|| keep_order(&a.0, &b.0, prefer))
@@ -675,14 +844,15 @@ fn assign_actions(copies: &mut [Copy], ctx: &Ctx) {
             // Deleting or replacing it would reach every synced device.
             Action::Review
         } else if (is_named_copy(&keeper_path, &c.path)
+            || gz::side_by_side(&keeper_path, &c.path)
             || (in_downloads(&c.path, home_base) && !keeper_in_downloads))
             && c.reference.is_none()
         {
-            // A second copy next to the original, or a download that was
-            // since filed somewhere else (apps rarely use files in Downloads),
-            // unless something may refer to it.
+            // A second copy next to the original (or next to its `.gz`), or
+            // a download that was since filed somewhere else (apps rarely use
+            // files in Downloads), unless something may refer to it.
             Action::Trash
-        } else if *dev == keeper_dev && *can_clone {
+        } else if *dev == keeper_dev && *can_clone && !gz::mixed(&keeper_path, &c.path) {
             Action::StoreOnce
         } else {
             Action::Review
@@ -749,7 +919,7 @@ impl Action {
     pub fn explain(self) -> &'static str {
         match self {
             Action::Trash => {
-                "Goes to the Trash: a stray copy (named like a copy, or left in Downloads)."
+                "Goes to the Trash: a stray copy (named like a copy, next to a .gz holding the same, or left in Downloads)."
             }
             Action::StoreOnce => {
                 "Becomes a clone of the kept copy: both paths keep working, and the contents are stored once."
@@ -824,7 +994,10 @@ impl Choices {
 
 /// Whether "store once" is possible for `copy` against `keeper`.
 pub fn can_store_once(keeper: &Copy, copy: &Copy) -> bool {
-    copy.can_clone && copy.dev == keeper.dev && copy.frees > 0
+    copy.can_clone
+        && copy.dev == keeper.dev
+        && copy.frees > 0
+        && !gz::mixed(&keeper.path, &copy.path)
 }
 
 /// Space freed by acting on every extra copy that isn't kept as it is.
@@ -1022,14 +1195,24 @@ impl HashCache {
     }
 
     fn get(&self, f: &LargeFile) -> Option<&str> {
-        let e = self.entries.get(&f.path)?;
+        self.get_key(&f.path, f)
+    }
+
+    /// An entry stored under `key` for file `f` (an archive's contents are
+    /// stored apart from its own hash).
+    fn get_key(&self, key: &str, f: &LargeFile) -> Option<&str> {
+        let e = self.entries.get(key)?;
         (e.size == f.size && e.mtime == f.mtime && e.ino == f.ino).then_some(e.hash.as_str())
     }
 
     fn insert(&mut self, f: &LargeFile, real: &Path, hash: &str) {
-        self.used.insert(f.path.clone());
+        self.insert_key(f.path.clone(), f, real, hash);
+    }
+
+    fn insert_key(&mut self, key: String, f: &LargeFile, real: &Path, hash: &str) {
+        self.used.insert(key.clone());
         self.entries.insert(
-            f.path.clone(),
+            key,
             CacheEntry {
                 size: f.size,
                 mtime: f.mtime,
@@ -1616,6 +1799,7 @@ mod tests {
     #[test]
     fn downloads_copy_is_trash() {
         let mk = |path: &str| Live {
+            compressed: false,
             file: LargeFile {
                 path: path.into(),
                 size: 10,
@@ -1680,6 +1864,7 @@ mod tests {
         // Keeping B would free nothing (A1, A2 are each other's storage);
         // keeping A1 frees B.
         let mk = |path: &str, ino: u64, nlink: u64, created: i64| Live {
+            compressed: false,
             file: LargeFile {
                 path: path.into(),
                 size: 10,

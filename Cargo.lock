@@ -971,6 +971,7 @@ version = "0.2.1"
 dependencies = [
  "anyhow",
  "blake3",
+ "flate2",
  "globset",
  "libc",
  "plist",

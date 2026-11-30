@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::folders::{self, Entry};
-use super::{full_hash, inside, private_size};
+use super::{full_hash, gz, inside, private_size};
 use crate::actions::Protection;
 use crate::model::Snapshot;
 
@@ -220,7 +220,16 @@ pub fn check(snap: &Snapshot, protection: &Protection, t: &Target) -> Result<(),
             return Err(changed(display));
         }
     }
-    let hash = |p: &Path, d: &str| full_hash(p).map_err(|e| format!("Couldn't read {d}: {e}"));
+    // A file and its `.gz` are compared by what the archive holds.
+    let mixed = gz::mixed(&t.copy, &t.keeper);
+    let hash = |p: &Path, d: &str| {
+        let h = if mixed && gz::stem(d.rsplit('/').next().unwrap_or(d)).is_some() {
+            gz::contents_hash(p)
+        } else {
+            full_hash(p)
+        };
+        h.map_err(|e| format!("Couldn't read {d}: {e}"))
+    };
     if hash(&copy, &t.copy)? != hash(&keeper, &t.keeper)? {
         return Err(format!(
             "{} is no longer identical to {}.",
@@ -251,6 +260,12 @@ pub fn apply(
             Ok(Done::default())
         }
         How::StoreOnce => {
+            if gz::mixed(&t.copy, &t.keeper) {
+                return Err(format!(
+                    "{} and {} are a file and its .gz: they can't share storage.",
+                    t.copy, t.keeper
+                ));
+            }
             if !crate::platform::can_clone(&copy) {
                 return Err(format!("{}'s volume can't make clones.", t.copy));
             }

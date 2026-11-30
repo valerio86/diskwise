@@ -237,7 +237,7 @@ function showAccessDialog() {
       { class: "fda-steps" },
       h("li", {}, "Click Open Privacy settings: System Settings opens at Full Disk Access, and Finder shows diskwise."),
       h("li", {}, "Drag diskwise from Finder into the list (or turn its switch on if it's already there)."),
-      h("li", {}, "Come back here: diskwise notices, and offers to scan again."),
+      h("li", {}, "Come back and click Reopen diskwise: macOS only lets an app use the permission once it starts again."),
     ),
     h("p", { class: "fda-wait", id: "fda-wait" }),
   );
@@ -267,6 +267,13 @@ function showAccessDialog() {
             toast(String(e));
           }
           waitForAccess();
+          // Next: start again, which is when macOS applies the permission.
+          const reopen = h(
+            "button",
+            { type: "button", class: "btn primary", onclick: () => invoke("relaunch").catch((e) => toast(String(e))) },
+            "Reopen diskwise",
+          );
+          $("dialog-actions").lastElementChild.replaceWith(reopen);
         },
       },
       "Open Privacy settings",
@@ -278,7 +285,7 @@ function showAccessDialog() {
 }
 
 function waitForAccess() {
-  $("fda-wait").textContent = "Waiting for permission… If nothing happens after you've added it, quit and reopen diskwise.";
+  $("fda-wait").textContent = "Once diskwise is in the list with its switch on, click Reopen diskwise.";
   clearTimeout(accessTimer);
   // One check at a time: the next is scheduled only after this one answers.
   const tick = async () => {
@@ -1173,6 +1180,7 @@ function renderDupeDetail() {
         "div",
         { class: "dp-copy-body" },
         h("p", { class: "dp-explain" }, c.explain),
+        c.compressed ? h("p", { class: "dp-note" }, "Compressed (.gz): it holds exactly what the other copies contain, in less space. A file and its .gz can't be stored once.") : null,
         c.synced && i > 0 ? h("p", { class: "dp-note" }, "In a synced folder: deleting it removes it on every synced device too.") : null,
         c.reference && i > 0
           ? h("p", { class: "dp-note" }, `${c.reference} ${c.choices.some((ch) => ch.action === "store_once") ? "Store once keeps that path working." : "Keeping it is safer."}`)

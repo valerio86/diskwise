@@ -433,6 +433,13 @@ async fn open_full_disk_access() -> Result<(), String> {
     diskwise_core::access::open_settings(Some(&app))
 }
 
+/// Start the app again: macOS applies Full Disk Access granted while an app
+/// runs only from its next launch.
+#[tauri::command]
+fn relaunch(app: AppHandle) {
+    app.restart();
+}
+
 #[tauri::command]
 async fn ai_view(state: State<'_, Arc<AppState>>) -> Result<session::ai::AiView, String> {
     with_session(&state, |s| s.ai_view())
@@ -567,6 +574,7 @@ fn main() {
             ai_view,
             full_disk_access,
             open_full_disk_access,
+            relaunch,
             summary,
             view,
             plan_path,

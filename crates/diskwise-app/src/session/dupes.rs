@@ -55,6 +55,8 @@ pub struct CopyView {
     pub reference: Option<String>,
     /// "hard_link" or "clone" when it shares storage.
     pub shared: Option<&'static str>,
+    /// A `.gz` holding the same contents as the other copies.
+    pub compressed: bool,
 }
 
 #[derive(Serialize)]
@@ -511,6 +513,7 @@ fn group_view(g: &GroupState) -> GroupView {
                         Shared::HardLink => "hard_link",
                         Shared::Clone => "clone",
                     }),
+                    compressed: c.compressed,
                 }
             })
             .collect(),
