@@ -69,12 +69,20 @@ fn key_hints(pairs: &[(&str, &str)]) -> Vec<Span<'static>> {
 }
 
 pub fn draw(f: &mut Frame, app: &App) {
-    let [tabs, _, location, main, details, footer] = Layout::vertical([
+    // A message (an error, what an action did) gets rows of its own above the
+    // key hints, wrapped, so the hints stay and nothing is cut off.
+    let status = app
+        .status
+        .as_deref()
+        .map(|s| status_lines(s, f.area().width.saturating_sub(2) as usize))
+        .unwrap_or_default();
+    let [tabs, _, location, main, details, status_area, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(2),
         Constraint::Min(4),
         Constraint::Length(DETAILS_HEIGHT),
+        Constraint::Length(status.len() as u16),
         Constraint::Length(1),
     ])
     .areas(f.area());
@@ -115,6 +123,12 @@ pub fn draw(f: &mut Frame, app: &App) {
             draw_setting_details(f, app, details);
         }
     }
+    let caution = Style::new().fg(th().caution);
+    let text: Vec<Line> = status
+        .into_iter()
+        .map(|l| Line::from(Span::styled(format!(" {l}"), caution)))
+        .collect();
+    f.render_widget(Paragraph::new(text), status_area);
     draw_footer(f, app, footer);
     if let Some(m) = &app.modal {
         draw_modal(f, m);
@@ -1467,66 +1481,107 @@ fn draw_dupe_details(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
+/// The most rows a message takes; longer ones end in "…".
+const STATUS_MAX_ROWS: usize = 4;
+
+/// `s` word-wrapped to `width` columns, at most [`STATUS_MAX_ROWS`] rows.
+/// A word longer than a row (a path) breaks after a `/` where it can, else
+/// anywhere.
+fn status_lines(s: &str, width: usize) -> Vec<String> {
+    let width = width.max(10);
+    let w = |t: &str| Span::raw(t).width();
+    let mut rows: Vec<String> = Vec::new();
+    let mut row = String::new();
+    for word in s.split_whitespace() {
+        if !row.is_empty() && w(&row) + 1 + w(word) > width {
+            rows.push(std::mem::take(&mut row));
+        }
+        if !row.is_empty() {
+            row.push(' ');
+        }
+        for piece in word.split_inclusive('/') {
+            if w(&row) + w(piece) > width && !row.trim().is_empty() && w(piece) <= width {
+                rows.push(std::mem::take(&mut row));
+            }
+            for ch in piece.chars() {
+                if w(&row) + w(ch.encode_utf8(&mut [0; 4])) > width {
+                    rows.push(std::mem::take(&mut row));
+                }
+                row.push(ch);
+            }
+        }
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    if rows.len() > STATUS_MAX_ROWS {
+        rows.truncate(STATUS_MAX_ROWS);
+        let last = &mut rows[STATUS_MAX_ROWS - 1];
+        while !last.is_empty() && w(last) + 1 > width {
+            last.pop();
+        }
+        last.push('…');
+    }
+    rows
+}
+
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
-    let line = match &app.status {
-        Some(s) => Line::from(Span::styled(format!(" {s}"), Style::new().fg(th().caution))),
-        None => Line::from(match app.tab {
-            Tab::Browse => key_hints(&[
-                ("↑↓", "move"),
-                ("⏎", "open"),
-                ("←", "up"),
-                ("d", "trash"),
-                ("s", "sort"),
-                ("r", "rescan"),
-                ("?", "help"),
-                ("q", "quit"),
-            ]),
-            // A guess offers nothing to do but look.
-            Tab::Suggestions if app.selected_ai_row().is_some() => key_hints(&[
-                ("↑↓", "move"),
-                ("⏎", "show in browser"),
-                ("r", "rescan"),
-                ("?", "help"),
-                ("q", "quit"),
-            ]),
-            Tab::Suggestions => key_hints(&[
-                ("↑↓", "move"),
-                ("⏎", "show in browser"),
-                ("d", "trash all"),
-                ("r", "rescan"),
-                ("?", "help"),
-                ("q", "quit"),
-            ]),
-            Tab::Duplicates => key_hints(&[
-                ("↑↓", "group"),
-                ("←→", "copy"),
-                ("space", "change"),
-                ("p", "keep this"),
-                ("i", "intentional"),
-                ("m", "remembered"),
-                ("d", "do it"),
-                ("⏎", "show"),
-                ("?", "help"),
-            ]),
-            Tab::Settings => key_hints(&[
-                ("↑↓", "move"),
-                ("←→ space", "change"),
-                ("⏎", "run / open"),
-                ("m", "remembered"),
-                ("?", "help"),
-                ("q", "quit"),
-            ]),
-            Tab::OverTime => key_hints(&[
-                ("↑↓", "move"),
-                ("←→", "version"),
-                ("⏎", "show in browser"),
-                ("p", "keep / belongs here"),
-                ("m", "remembered"),
-                ("r", "rescan"),
-                ("?", "help"),
-            ]),
-        }),
-    };
+    let line = Line::from(match app.tab {
+        Tab::Browse => key_hints(&[
+            ("↑↓", "move"),
+            ("⏎", "open"),
+            ("←", "up"),
+            ("d", "trash"),
+            ("s", "sort"),
+            ("r", "rescan"),
+            ("?", "help"),
+            ("q", "quit"),
+        ]),
+        // A guess offers nothing to do but look.
+        Tab::Suggestions if app.selected_ai_row().is_some() => key_hints(&[
+            ("↑↓", "move"),
+            ("⏎", "show in browser"),
+            ("r", "rescan"),
+            ("?", "help"),
+            ("q", "quit"),
+        ]),
+        Tab::Suggestions => key_hints(&[
+            ("↑↓", "move"),
+            ("⏎", "show in browser"),
+            ("d", "trash all"),
+            ("r", "rescan"),
+            ("?", "help"),
+            ("q", "quit"),
+        ]),
+        Tab::Duplicates => key_hints(&[
+            ("↑↓", "group"),
+            ("←→", "copy"),
+            ("space", "change"),
+            ("p", "keep this"),
+            ("i", "intentional"),
+            ("m", "remembered"),
+            ("d", "do it"),
+            ("⏎", "show"),
+            ("?", "help"),
+        ]),
+        Tab::Settings => key_hints(&[
+            ("↑↓", "move"),
+            ("←→ space", "change"),
+            ("⏎", "run / open"),
+            ("m", "remembered"),
+            ("?", "help"),
+            ("q", "quit"),
+        ]),
+        Tab::OverTime => key_hints(&[
+            ("↑↓", "move"),
+            ("←→", "version"),
+            ("⏎", "show in browser"),
+            ("p", "keep / belongs here"),
+            ("m", "remembered"),
+            ("r", "rescan"),
+            ("?", "help"),
+        ]),
+    });
     f.render_widget(line, area);
 }
 
@@ -2016,6 +2071,58 @@ mod tests {
         app.move_ot(0);
         app.select_last();
         show("settings-last", &app);
+    }
+
+    #[test]
+    fn messages_wrap_above_the_key_hints() {
+        let mut app = super::super::app::sample_app("/r");
+        let path = format!("/r/{}", "some-long-folder/".repeat(4));
+        app.status = Some(format!(
+            "Nothing was changed. 1 failed: {path}photo.jpg: Operation not permitted (os error 1). \
+             Give your terminal Full Disk Access and try again."
+        ));
+        let rows: Vec<String> = render(&app, 80, 32).lines().map(String::from).collect();
+        // The key hints keep the last row.
+        assert!(rows[31].contains("help"), "{}", rows[31]);
+        // The message wraps above them, whole, within the width.
+        let msg: Vec<&String> = rows[..31]
+            .iter()
+            .rev()
+            .take_while(|r| !r.trim().is_empty())
+            .collect();
+        let text = msg
+            .iter()
+            .rev()
+            .map(|r| r.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("Nothing was changed."), "{text}");
+        assert!(text.ends_with("try again."), "{text}");
+        assert!(msg.len() >= 2);
+        // The path breaks after a "/", not inside a name.
+        assert!(
+            msg.iter().any(|r| r.trim().starts_with("photo.jpg:")),
+            "{msg:?}"
+        );
+        assert!(rows.iter().all(|r| r.chars().count() <= 80));
+
+        // Too long for the rows it may take: cut, with an ellipsis.
+        let long = status_lines(&"word ".repeat(400), 40);
+        assert_eq!(long.len(), STATUS_MAX_ROWS);
+        assert!(long[STATUS_MAX_ROWS - 1].ends_with('…'));
+        // A path longer than a row is broken, not lost.
+        let p = status_lines(&format!("x {}", "a".repeat(25)), 10);
+        assert_eq!(p.concat().replace(' ', ""), format!("x{}", "a".repeat(25)));
+        assert!(p.iter().all(|r| r.chars().count() <= 10));
+        // No message, no rows.
+        app.status = None;
+        assert!(
+            render(&app, 80, 32)
+                .lines()
+                .last()
+                .unwrap()
+                .contains("help")
+        );
     }
 
     #[test]
