@@ -64,6 +64,14 @@ overconfident). No reason to prefer one; `auto` (Apple if available, else
 Ollama) stays.
 
 **Open, roughly by value:**
+0. **v0.2.3 (2026-12-03): fix for a v0.2.2 regression.** Duplicates of
+   1-10 MiB (folded into "(smaller items)" by the default 10 MiB scan) were
+   refused with "isn't written the way the scan has it": the new check looked
+   paths up in the tree. `written_as_scanned` now checks how the path is
+   written and that the walk stops at a folder that folded something;
+   `Snapshot::remove_folded` keeps totals right after trashing one. Lesson:
+   duplicate tests scanned with `min_node_size: 0`; `copies_folded_into_smaller_items`
+   now uses the default scan.
 1. **v0.2.2 released (2026-11-30)** with everything above plus the 14th and
    15th reviews' fixes (the diff since v0.2.1, and a whole-file review of
    everything that removes or installs files: actions.rs, dupes/act.rs,
