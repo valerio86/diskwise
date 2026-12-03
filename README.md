@@ -133,14 +133,15 @@ that works locally or over SSH. Its tabs:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-map-dark.png">
-  <img alt="The desktop app's map of a home folder: Library, Projects, Pictures and .npm mostly blue (cleanable), old downloads and an old render in pink (your call)" src="docs/images/app-map-light.png">
+  <img alt="The desktop app's map of a home folder: caches, build output and the Trash in blue (safe), Docker, Chrome's AI model, Lightroom previews and a Python environment in amber (after a step), old downloads and an old render in pink (your call)" src="docs/images/app-map-light.png">
 </picture>
 
 A map of the disk where only space a suggestion covers is colored: blue
 safe to clean, amber safe after a step, pink your call. Untouched space stays
 gray, so the map lights up where you can reclaim space. Large folders show
 their contents in miniature, filled from the bottom with the space that's
-cleanable deeper inside.
+cleanable deeper inside: the safe part in blue, the safe-after-a-step part in
+amber above it.
 
 The same sections as the TUI (⌘1 … ⌘4, Settings with ⌘, or the gear):
 

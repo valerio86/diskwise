@@ -768,6 +768,22 @@ function squarify(values, x, y, w, h) {
   return rects;
 }
 
+/** Cleanable space inside a folder, as tooltip/panel rows: safe and after a step apart. */
+function insideRows(t, cls) {
+  const safe = t.cleanable - t.cleanable_caution;
+  return [
+    safe > 0 ? h("div", { class: cls }, badge("safe"), `${bytes(safe)} safe to clean inside`) : null,
+    t.cleanable_caution > 0 ? h("div", { class: cls }, badge("caution"), `${bytes(t.cleanable_caution)} safe after a step inside`) : null,
+  ].filter(Boolean);
+}
+
+/** Fill heights for a miniature: safe from the bottom, then caution above it. */
+function fillVars(g) {
+  if (g.safety || !g.cleanable) return {};
+  const pct = (n) => `${Math.min(100, (n / g.bytes) * 100)}%`;
+  return { "--fill": pct(g.cleanable - g.cleanable_caution), "--fill2": pct(g.cleanable) };
+}
+
 function tileNote(t) {
   if (t.safety && t.direct) return finding(t.finding)?.title ?? null;
   if (t.kind === "rest") return `${(t.files + t.dirs).toLocaleString()} small items`;
@@ -825,7 +841,13 @@ function renderMap() {
         nested,
         // Too small for miniatures: a strip whose length is the cleanable share.
         t.cleanable > 0 && !t.direct && !nested.length
-          ? h("span", { class: "t-strip", style: { width: `${Math.min(100, (t.cleanable / t.bytes) * 100)}%` } })
+          ? h("span", {
+              class: "t-strip",
+              style: {
+                width: `${Math.min(100, (t.cleanable / t.bytes) * 100)}%`,
+                "--split": `${((t.cleanable - t.cleanable_caution) / t.cleanable) * 100}%`,
+              },
+            })
           : null,
       ),
     );
@@ -849,8 +871,9 @@ function innerTiles(t, x, y, w, hgt) {
           top: `${r.y + 0.5}px`,
           width: `${r.w - 1}px`,
           height: `${r.h - 1}px`,
-          // Cleanable space deeper inside fills the miniature from the bottom.
-          "--fill": !g.safety && g.cleanable ? `${Math.min(100, (g.cleanable / g.bytes) * 100)}%` : null,
+          // Cleanable space deeper inside fills the miniature from the bottom:
+          // safe first, safe-after-a-step above it.
+          ...fillVars(g),
         },
       });
     })
@@ -868,7 +891,7 @@ function showTooltip(e, t) {
     const f = finding(t.finding);
     rows.push(h("div", { class: "tt-row" }, badge(t.safety), `${t.direct ? "" : "Inside "}${f?.title ?? ""}`));
   } else if (t.cleanable > 0) {
-    rows.push(h("div", { class: "tt-row" }, badge("safe"), `${bytes(t.cleanable)} cleanable inside`));
+    rows.push(...insideRows(t, "tt-row"));
   }
   if (t.openable) rows.push(h("div", { class: "tt-row" }, "Double-click to open"));
   fill(tip, rows);
@@ -909,7 +932,7 @@ function renderList() {
       h("td", { class: t.kind === "link" ? "name link-name" : "name" }, name),
       h("td", { class: "num" }, bytes(t.bytes)),
       h("td", { class: "num" }, `${pct.toFixed(1)}%`),
-      h("td", {}, f ? [badge(f.safety), " ", t.direct ? f.title : `Inside ${f.title}`] : t.cleanable ? `${bytes(t.cleanable)} cleanable inside` : ""),
+      h("td", {}, f ? [badge(f.safety), " ", t.direct ? f.title : `Inside ${f.title}`] : t.cleanable ? [badge(t.cleanable_caution === t.cleanable ? "caution" : "safe"), " ", `${bytes(t.cleanable)} cleanable inside`] : ""),
     );
   });
   fill(
@@ -958,7 +981,7 @@ function renderSelected() {
           h("button", { type: "button", class: "link", onclick: () => backToSuggestion(f.id) }, "Read the whole suggestion"),
         )
       : t.cleanable
-        ? h("div", { class: "callout" }, h("h3", {}, badge("safe"), `${bytes(t.cleanable)} cleanable inside`), h("p", { class: "f-why" }, "Open it to see where."))
+        ? h("div", { class: "callout" }, h("h3", {}, `${bytes(t.cleanable)} cleanable inside`), ...insideRows(t, "f-inside"), h("p", { class: "f-why" }, "Open it to see where."))
         : h("p", { class: "f-meta" }, "No suggestion covers this item."),
     h(
       "div",

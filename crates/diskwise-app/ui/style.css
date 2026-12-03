@@ -229,7 +229,8 @@ button { font: inherit; color: inherit; }
   left: 0;
   bottom: 0;
   height: 4px;
-  background: var(--safe);
+  /* Safe part first, then the safe-after-a-step part. */
+  background: linear-gradient(to right, var(--safe) var(--split, 100%), var(--caution) var(--split, 100%));
   border-radius: 0 2px 0 0;
 }
 /* Miniature contents of a folder tile: decoration only (the tile is the target). */
@@ -240,7 +241,12 @@ button { font: inherit; color: inherit; }
   background: color-mix(in oklab, var(--tile-dir) 62%, var(--bg));
 }
 .tile .inner[style*="--fill"] {
-  background: linear-gradient(to top, var(--safe) var(--fill), color-mix(in oklab, var(--tile-dir) 62%, var(--bg)) var(--fill));
+  background: linear-gradient(
+    to top,
+    var(--safe) var(--fill),
+    var(--caution) var(--fill) var(--fill2),
+    color-mix(in oklab, var(--tile-dir) 62%, var(--bg)) var(--fill2)
+  );
 }
 .tile .inner[data-kind="rest"] { background: color-mix(in oklab, var(--tile-dir) 35%, var(--bg)); }
 .tile .inner[data-safety="safe"][data-direct="true"] { background: var(--safe); }
@@ -635,3 +641,4 @@ dialog p { margin: 8px 0; white-space: pre-line; }
 .sd-raw summary { cursor: pointer; }
 .fda-steps { margin: 8px 0; padding-left: 20px; display: grid; gap: 6px; }
 .fda-wait { color: var(--text-2); font-size: 12px; min-height: 1em; }
+.callout .f-inside { display: flex; align-items: center; gap: 6px; margin: 2px 0; }

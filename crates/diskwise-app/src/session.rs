@@ -28,7 +28,8 @@ pub struct Session {
     /// Display path → index into `findings`, for every finding item.
     claimed: HashMap<String, usize>,
     /// Display path → safe/caution bytes somewhere beneath it.
-    cleanable_below: HashMap<String, u64>,
+    /// Safe and caution bytes inside each folder (review isn't cleanable).
+    cleanable_below: HashMap<String, (u64, u64)>,
     // ── Duplicates ──
     dupe_status: DupeStatus,
     dupe_groups: Vec<GroupState>,
@@ -80,6 +81,8 @@ pub struct Tile {
     pub direct: bool,
     /// Safe/caution bytes inside (folders only).
     pub cleanable: u64,
+    /// The caution part of `cleanable` (safe after a step).
+    pub cleanable_caution: u64,
     pub openable: bool,
     /// A folder's own contents, drawn small inside its tile so cleanable space
     /// deeper down is visible without opening it.
@@ -94,6 +97,8 @@ pub struct InnerTile {
     pub kind: &'static str,
     /// Safe/caution bytes deeper inside (drawn as a partial fill).
     pub cleanable: u64,
+    /// The caution part of `cleanable`.
+    pub cleanable_caution: u64,
 }
 
 /// How many of a folder's children to draw inside its tile.
@@ -256,8 +261,14 @@ impl Session {
             for item in &f.items {
                 self.claimed.insert(item.path.clone(), i);
                 if counts {
+                    let caution = f.safety == Safety::Caution;
                     for a in ancestors(&item.path) {
-                        *self.cleanable_below.entry(a.to_string()).or_default() += item.bytes;
+                        let e = self.cleanable_below.entry(a.to_string()).or_default();
+                        if caution {
+                            e.1 += item.bytes;
+                        } else {
+                            e.0 += item.bytes;
+                        }
                     }
                 }
             }
@@ -342,6 +353,11 @@ impl Session {
         let root = self.snap.display_root();
         let path = path.unwrap_or(&root).to_string();
         let node = self.snap.node(&path)?;
+        let below = |p: Option<&str>| -> (u64, u64) {
+            p.and_then(|p| self.cleanable_below.get(p))
+                .copied()
+                .unwrap_or_default()
+        };
         let mut crumbs = vec![Crumb {
             name: root.clone(),
             path: root.clone(),
@@ -375,11 +391,8 @@ impl Session {
                     finding: cov.map(|(i, _)| self.findings[i].id.clone()),
                     safety: cov.map(|(i, _)| self.findings[i].safety),
                     direct: cov.is_some_and(|(_, d)| d),
-                    cleanable: child_path
-                        .as_deref()
-                        .and_then(|p| self.cleanable_below.get(p))
-                        .copied()
-                        .unwrap_or(0),
+                    cleanable: below(child_path.as_deref()).0 + below(child_path.as_deref()).1,
+                    cleanable_caution: below(child_path.as_deref()).1,
                     openable: c.kind == NodeKind::Dir && !c.children.is_empty(),
                     inner: match (&child_path, c.kind) {
                         (Some(cp), NodeKind::Dir) => c
@@ -395,11 +408,8 @@ impl Session {
                                     safety: cov.map(|(i, _)| self.findings[i].safety),
                                     direct: cov.is_some_and(|(_, d)| d),
                                     kind: kind_name(g.kind),
-                                    cleanable: gp
-                                        .as_deref()
-                                        .and_then(|p| self.cleanable_below.get(p))
-                                        .copied()
-                                        .unwrap_or(0),
+                                    cleanable: below(gp.as_deref()).0 + below(gp.as_deref()).1,
+                                    cleanable_caution: below(gp.as_deref()).1,
                                 }
                             })
                             .collect(),
@@ -723,7 +733,14 @@ mod tests {
         );
         let cache = v.tiles.iter().find(|t| t.name == ".cache").unwrap();
         assert_eq!(cache.cleanable, 300 << 20, "pip cache inside");
+        assert_eq!(cache.cleanable_caution, 0, "all of it safe");
         assert!(cache.finding.is_none());
+        // A virtual environment is safe after a step: counted, as caution.
+        let proj = v.tiles.iter().find(|t| t.name == "proj").unwrap();
+        assert_eq!(
+            (proj.cleanable, proj.cleanable_caution),
+            (200 << 20, 200 << 20)
+        );
         let pip = &s.view(Some("/home/v/.cache")).unwrap().tiles[0];
         assert_eq!((pip.safety, pip.direct), (Some(Safety::Safe), true));
         // The pip cache shows up, colored, inside the .cache tile.
