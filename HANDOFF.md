@@ -72,6 +72,11 @@ Ollama) stays.
    `Snapshot::remove_folded` keeps totals right after trashing one. Lesson:
    duplicate tests scanned with `min_node_size: 0`; `copies_folded_into_smaller_items`
    now uses the default scan.
+   Released by hand: CI's macOS app job twice sat 15 min without a runner
+   and was cancelled, so the app zip was built locally (`cargo tauri build
+   --bundles app --target universal-apple-darwin`, same checks as the
+   workflow) and the draft made with `gh release create` from the run's other
+   artifacts. If it happens again: `gh run rerun <id> --failed` first.
 1. **v0.2.2 released (2026-11-30)** with everything above plus the 14th and
    15th reviews' fixes (the diff since v0.2.1, and a whole-file review of
    everything that removes or installs files: actions.rs, dupes/act.rs,
