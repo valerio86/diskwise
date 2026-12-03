@@ -64,6 +64,11 @@ overconfident). No reason to prefer one; `auto` (Apple if available, else
 Ollama) stays.
 
 **Open, roughly by value:**
+0. **v0.2.4 (2026-12-03):** README rewritten for users with screenshots
+   from a made-up home (`dev/make_demo_home.py`); map miniatures split
+   cleanable space into safe (blue) and after-a-step (amber); app ⌘4 = Over
+   time; TUI messages wrap above the key hints (max 4 rows) instead of
+   replacing them.
 0. **v0.2.3 (2026-12-03): fix for a v0.2.2 regression.** Duplicates of
    1-10 MiB (folded into "(smaller items)" by the default 10 MiB scan) were
    refused with "isn't written the way the scan has it": the new check looked
