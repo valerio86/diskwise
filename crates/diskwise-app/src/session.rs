@@ -905,14 +905,14 @@ mod tests {
         let rules = RuleSet::builtin_for(snap.platform()).unwrap();
         // Duplicates are only checked on a live session; do that on a copy.
         let live_rules = RuleSet::builtin_for(snap.platform()).unwrap();
-        let mut live = Session::new(snap.clone(), live_rules, 1_795_000_000, true);
+        let mut live = Session::new(snap.clone(), live_rules, snap.scanned_at, true);
         let job = live.begin_dupes().unwrap();
         let report = diskwise_core::dupes::find(&job.snap, None, None, &job.prefs);
         live.finish_dupes(job.generation, report);
         let dupes = live.dupes_view();
         let overtime = live.overtime_view();
         let settings = live.settings_view();
-        let s = Session::new(snap, rules, 1_795_000_000, false);
+        let s = Session::new(snap.clone(), rules, snap.scanned_at, false);
         let summary = s.summary();
         // Every folder down to a few levels, plus each suggestion's folder.
         let mut paths = vec![s.snap.display_root()];

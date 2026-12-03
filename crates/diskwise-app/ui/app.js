@@ -2064,10 +2064,10 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if ($("dialog").open || $("settings").open || !$("scanning").hidden) return;
-  // ⌘1 / ⌘2 / ⌘3 switch sections.
-  if (e.metaKey && ["1", "2", "3"].includes(e.key)) {
+  // ⌘1 … ⌘4 switch sections, as 1 … 4 do in the TUI.
+  if (e.metaKey && ["1", "2", "3", "4"].includes(e.key)) {
     e.preventDefault();
-    setTab({ 1: "suggestions", 2: "browse", 3: "dupes" }[e.key]);
+    setTab({ 1: "suggestions", 2: "browse", 3: "dupes", 4: "overtime" }[e.key]);
     return;
   }
   if (state.tab === "dupes") {
