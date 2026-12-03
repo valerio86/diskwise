@@ -421,7 +421,22 @@ fn apply_pair(
 pub fn record(snap: &mut Snapshot, t: &Target, how: How) {
     match how {
         How::Trash => {
-            snap.remove(&t.copy);
+            if snap.remove(&t.copy).is_none() {
+                // Folded into "(smaller items)": take out what the scan noted
+                // (exact for a file; a folded folder's files under the
+                // duplicate minimum aren't noted, so its total stays a bit high).
+                let (mut allocated, mut logical, mut files) = (0, 0, 0);
+                for f in snap
+                    .large_files
+                    .iter()
+                    .filter(|f| f.path == t.copy || inside(&f.path, &t.copy))
+                {
+                    allocated += f.allocated;
+                    logical += f.size;
+                    files += 1;
+                }
+                snap.remove_folded(&t.copy, allocated, logical, files);
+            }
             super::forget(snap, &t.copy);
         }
         How::StoreOnce => {
@@ -814,6 +829,45 @@ mod tests {
         apply(&snap, &protection(), &t, How::Trash, &fake).unwrap();
         assert!(gone.get() && !d.join("Part/P").exists());
         assert!(d.join("Full/P/sub/f1.mov").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// With the apps' default scan, a 3 MB photo is folded into "(smaller
+    /// items)" yet is a duplicate candidate (1 MiB and up): acting on it must
+    /// work, and the totals must drop afterwards.
+    #[test]
+    fn copies_folded_into_smaller_items() {
+        let d = dir("folded");
+        let a = content(5, 3 << 20);
+        write(&d.join("keep/DSC_1178.jpg"), &a);
+        write(&d.join("own wallpapers/DSC_1178.jpg"), &a);
+        let mut snap = crate::snapshot(&d, crate::ScanOptions::default(), false).unwrap();
+        assert!(
+            snap.node(&d.join("keep/DSC_1178.jpg").display().to_string())
+                .is_none()
+        );
+        let r = find(&snap, None, None, &Prefs::default());
+        assert_eq!(r.groups.len(), 1, "{:?}", r.groups);
+
+        let t = target(
+            &d,
+            "keep/DSC_1178.jpg",
+            "own wallpapers/DSC_1178.jpg",
+            false,
+        );
+        check(&snap, &protection(), &t).unwrap();
+        // Badly written paths are still refused.
+        let mut odd = t.clone();
+        odd.copy = odd.copy.replace("/own wallpapers/", "/own wallpapers//");
+        assert!(check(&snap, &protection(), &odd).is_err());
+
+        let before = snap.tree.allocated;
+        let trash = |p: &Path| fs::remove_file(p).map_err(|e| e.to_string());
+        apply(&snap, &protection(), &t, How::Trash, &trash).unwrap();
+        record(&mut snap, &t, How::Trash);
+        assert!(!d.join("own wallpapers/DSC_1178.jpg").exists());
+        assert!(snap.tree.allocated < before);
+        assert!(find(&snap, None, None, &Prefs::default()).groups.is_empty());
         fs::remove_dir_all(&d).unwrap();
     }
 

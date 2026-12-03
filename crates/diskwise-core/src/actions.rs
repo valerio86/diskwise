@@ -97,6 +97,38 @@ impl Snapshot {
         }
         Some(removed)
     }
+
+    /// Subtract an item that was folded into "(smaller items)" (so isn't in the
+    /// tree by name) from that bucket and every folder above it. The caller
+    /// says how much it held.
+    pub fn remove_folded(&mut self, display: &str, allocated: u64, logical: u64, files: u64) {
+        let Some(rest) = display.strip_prefix(self.display_root().as_str()) else {
+            return;
+        };
+        let names: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+        let subtract = |n: &mut Node| {
+            n.allocated = n.allocated.saturating_sub(allocated);
+            n.logical = n.logical.saturating_sub(logical);
+            n.files = n.files.saturating_sub(files);
+        };
+        // Walk down as far as the names are in the tree; the last folder
+        // reached holds the bucket.
+        let mut node = &mut self.tree;
+        for name in names {
+            subtract(node);
+            let Some(i) = node
+                .children
+                .iter()
+                .position(|c| c.kind != NodeKind::Rest && c.name == name)
+            else {
+                break;
+            };
+            node = &mut node.children[i];
+        }
+        if let Some(bucket) = node.children.iter_mut().find(|c| c.kind == NodeKind::Rest) {
+            subtract(bucket);
+        }
+    }
 }
 
 /// Folders that belong to the operating system or a package manager. They, and
@@ -287,11 +319,53 @@ fn passwd_homes(passwd: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `display` is written exactly as the scan has it (no `//`, `/./`
-/// or trailing slash): protection compares paths as strings.
+/// Whether `display` is written exactly as the scan would have written it
+/// (under the root, no `//`, `.`, `..` or trailing slash): protection compares
+/// paths as strings. An item folded into "(smaller items)" isn't in the tree
+/// by name, so this only requires the walk down to stop at a folder that
+/// folded something, not that the item itself is in the tree.
 pub fn written_as_scanned(snap: &Snapshot, display: &str) -> bool {
-    snap.locate(display)
-        .is_some_and(|idx| snap.path_of(&idx) == display)
+    let root = snap.display_root();
+    let Some(rest) = display.strip_prefix(root.as_str()) else {
+        return false;
+    };
+    let rest = if root.ends_with('/') {
+        rest
+    } else if rest.is_empty() {
+        return true;
+    } else if let Some(r) = rest.strip_prefix('/') {
+        r
+    } else {
+        return false; // "/home/v" vs "/home/vx/…"
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    if rest
+        .split('/')
+        .any(|name| name.is_empty() || name == "." || name == "..")
+    {
+        return false;
+    }
+    let mut node = &snap.tree;
+    for name in rest.split('/') {
+        match node
+            .children
+            .iter()
+            .find(|c| c.kind != NodeKind::Rest && c.name == name)
+        {
+            Some(c) => node = c,
+            // Folded: next to bigger siblings into "(smaller items)", or the
+            // folder lists nothing at all (its total covers everything).
+            None => {
+                return node.kind == NodeKind::Dir
+                    && node.files > 0
+                    && (node.children.is_empty()
+                        || node.children.iter().any(|c| c.kind == NodeKind::Rest));
+            }
+        }
+    }
+    true
 }
 
 /// Refuse if a folder above `real` (an on-disk path) is no longer what was
@@ -465,6 +539,44 @@ mod tests {
         assert_eq!(s.path_of(&[0, 0]), "/r/a/b");
         assert!(s.locate("/rx/a").is_none());
         assert_eq!(s.node("/r/a/g").unwrap().allocated, 50);
+    }
+
+    #[test]
+    fn written_as_scanned_allows_folded_items_only() {
+        let mut s = snap("/r", "linux");
+        // /r/a/b folded some small items.
+        s.tree.children[0].children[0]
+            .children
+            .push(n("", NodeKind::Rest, 10, vec![]));
+        for ok in [
+            "/r",
+            "/r/a/b",
+            "/r/a/g",
+            "/r/a/b/f",
+            "/r/a/b/small.jpg",
+            "/r/a/b/sub/x",
+        ] {
+            assert!(written_as_scanned(&s, ok), "{ok}");
+        }
+        for bad in [
+            "/r/a//b/f",
+            "/r/a/./b/f",
+            "/r/a/../a/b/f",
+            "/r/a/b/",
+            "/r/a/b/small.jpg/",
+            "/r/a/nope", // /r/a folded nothing
+            "/r/a/g/x",  // g is a file
+            "/rx/a",
+            "/elsewhere/a/b",
+        ] {
+            assert!(!written_as_scanned(&s, bad), "{bad}");
+        }
+        // A folder that lists nothing folded everything inside it.
+        let mut t = snap("/r", "linux");
+        t.tree.children[0].children.clear();
+        t.tree.children[0].files = 3;
+        assert!(written_as_scanned(&t, "/r/a/photo.jpg"));
+        assert!(!written_as_scanned(&t, "/r/a//photo.jpg"));
     }
 
     #[test]
