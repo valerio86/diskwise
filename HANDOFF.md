@@ -63,6 +63,20 @@ Intelligence on: "pretty much the same" as qwen2.5:7b (11/15 categories, 0
 overconfident). No reason to prefer one; `auto` (Apple if available, else
 Ollama) stays.
 
+**Release flow and missing Mac runners (2026-12-04):** GitHub's hosted
+macOS arm64 runners are often short ("not acquired by Runner … even after
+multiple attempts"; a job is cancelled after 15 min without a runner). Not
+our code. Since then: the release workflow asks for one Mac (`macos` job:
+both CLI builds + the universal app, in sequence) instead of three;
+`retry.yml` reruns a CI or Release run up to twice when a job ended with no
+runner and no steps (real failures aren't retried). **Release steps:** bump
+and push `main`, wait for CI (`gh run watch`), *then* push the tag, so CI's
+two Mac jobs and the release's don't compete. Fallbacks if a run still
+can't get a Mac: build locally (`cargo build --release --locked -p
+diskwise-cli --target <t>` then `dev/package-cli.sh <t>` → `dist/`; the app
+as in the v0.2.3 note), then `gh release create` with the run's other
+artifacts.
+
 **Open, roughly by value:**
 0. **v0.2.4 (2026-12-03):** README rewritten for users with screenshots
    from a made-up home (`dev/make_demo_home.py`); map miniatures split

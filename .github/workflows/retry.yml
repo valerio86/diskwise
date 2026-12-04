@@ -1,0 +1,40 @@
+# Rerun CI and Release runs whose jobs never got a runner.
+#
+# Hosted Macs are often short: a job that waits 15 minutes for one is
+# cancelled without running a step. When a run ends like that, rerun its
+# failed and cancelled jobs (and the ones that needed them), up to two more
+# times. Runs that failed for a real reason (every unsuccessful job got a
+# runner) are left alone.
+
+name: Retry
+
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+jobs:
+  rerun:
+    if: >-
+      contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)
+      && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Rerun if a job never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          stuck=$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" --paginate \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "" and (.steps | length) == 0) | .name')
+          if [ -z "$stuck" ]; then
+            echo "Every unsuccessful job ran: nothing to retry."
+            exit 0
+          fi
+          echo "Never got a runner:"
+          echo "$stuck"
+          gh run rerun "$RUN" --failed

@@ -1,3 +1,4 @@
 /target
 *.snapshot.json
 .DS_Store
+/dist/

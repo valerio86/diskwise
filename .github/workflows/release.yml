@@ -23,53 +23,32 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Linux command-line tool: static (musl) builds.
   build:
     name: build (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
-        # Both Mac targets build on one runner (x86_64 is cross-compiled
-        # anyway), so a release asks GitHub for two macOS runners, not three.
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin, extra: x86_64-apple-darwin, run: true }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, run: true }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, run: true }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}${{ matrix.extra && format(',{0}', matrix.extra) || '' }}
-      - if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - if: runner.os == 'macOS'
-        run: xcrun --show-sdk-version && xcrun swiftc --version
+          targets: ${{ matrix.target }}
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build
-        env:
-          # The Apple silicon build must include Apple's on-device model helper.
-          DISKWISE_REQUIRE_APPLE_HELPER: ${{ matrix.target == 'aarch64-apple-darwin' && '1' || '' }}
         run: cargo build --release --locked -p diskwise-cli --target ${{ matrix.target }}
-      - name: Build (${{ matrix.extra }})
-        if: matrix.extra
-        run: cargo build --release --locked -p diskwise-cli --target ${{ matrix.extra }}
       - name: Smoke test
-        if: matrix.run
         run: |
           bin=target/${{ matrix.target }}/release/diskwise
           $bin --version
           $bin scan --depth 1 "$HOME"
           $bin explain --dry-run --limit 3 "$HOME" || true
       - name: Package
-        shell: bash
-        run: |
-          for target in ${{ matrix.target }} ${{ matrix.extra }}; do
-            name=diskwise-$target
-            mkdir -p "dist/$name"
-            cp target/$target/release/diskwise README.md "dist/$name/"
-            [ -f LICENSE ] && cp LICENSE "dist/$name/"
-            tar -C dist -czf "dist/$name.tar.gz" "$name"
-            (cd dist && (sha256sum "$name.tar.gz" 2>/dev/null || shasum -a 256 "$name.tar.gz") > "$name.tar.gz.sha256")
-          done
+        run: dev/package-cli.sh ${{ matrix.target }}
       - uses: actions/upload-artifact@v5
         with:
           name: diskwise-${{ matrix.target }}
@@ -77,8 +56,11 @@ jobs:
             dist/*.tar.gz
             dist/*.sha256
 
-  app-macos:
-    name: desktop app (macOS, universal)
+  # Everything for macOS in one job: both command-line builds and the
+  # universal app. Hosted Macs are often short (a job that gets no runner in
+  # 15 minutes is cancelled), so one Mac is asked for instead of three.
+  macos:
+    name: macOS (CLI aarch64 + x86_64, universal app)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -88,23 +70,41 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: tauri-cli
+      - run: xcrun --show-sdk-version && xcrun swiftc --version
+      - name: Build the command-line tool
+        run: |
+          # The Apple silicon build must include Apple's on-device model helper.
+          DISKWISE_REQUIRE_APPLE_HELPER=1 cargo build --release --locked -p diskwise-cli --target aarch64-apple-darwin
+          cargo build --release --locked -p diskwise-cli --target x86_64-apple-darwin
+      - name: Smoke test (the Apple silicon build)
+        run: |
+          bin=target/aarch64-apple-darwin/release/diskwise
+          $bin --version
+          $bin scan --depth 1 "$HOME"
+          $bin explain --dry-run --limit 3 "$HOME" || true
+      - name: Package the command-line tool
+        run: |
+          dev/package-cli.sh aarch64-apple-darwin
+          dev/package-cli.sh x86_64-apple-darwin
       - name: Build the app
         working-directory: crates/diskwise-app
         env:
           DISKWISE_REQUIRE_APPLE_HELPER: "1"
         run: cargo tauri build --bundles app --target universal-apple-darwin
-      - name: Check and package
+      - name: Check and package the app
         run: |
           app=target/universal-apple-darwin/release/bundle/macos/diskwise.app
           codesign --verify --deep --strict "$app"
           lipo -info "$app/Contents/MacOS/"*
-          mkdir -p dist
           ditto -c -k --keepParent "$app" dist/diskwise-macos-app.zip
           cd dist && shasum -a 256 diskwise-macos-app.zip > diskwise-macos-app.zip.sha256
       - uses: actions/upload-artifact@v5
         with:
-          name: diskwise-macos-app
-          path: dist/*
+          name: diskwise-macos
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
 
   app-linux:
     name: desktop app (Linux ${{ matrix.arch }})
@@ -154,7 +154,7 @@ jobs:
 
   release:
     name: draft release
-    needs: [build, app-macos, app-linux]
+    needs: [build, macos, app-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
