@@ -69,7 +69,8 @@ multiple attempts"; a job is cancelled after 15 min without a runner). Not
 our code. Since then: the release workflow asks for one Mac (`macos` job:
 both CLI builds + the universal app, in sequence) instead of three;
 `retry.yml` reruns a CI or Release run up to twice when a job ended with no
-runner and no steps (real failures aren't retried). **Release steps:** bump
+runner and no steps (real failures aren't retried); CI cancels a
+superseded run on the same branch (`concurrency`). **Release steps:** bump
 and push `main`, wait for CI (`gh run watch`), *then* push the tag, so CI's
 two Mac jobs and the release's don't compete. Fallbacks if a run still
 can't get a Mac: build locally (`cargo build --release --locked -p
