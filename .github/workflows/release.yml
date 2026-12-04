@@ -28,9 +28,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Both Mac targets build on one runner (x86_64 is cross-compiled
+        # anyway), so a release asks GitHub for two macOS runners, not three.
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin, run: true }
-          - { os: macos-latest, target: x86_64-apple-darwin, run: false }
+          - { os: macos-latest, target: aarch64-apple-darwin, extra: x86_64-apple-darwin, run: true }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, run: true }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, run: true }
     runs-on: ${{ matrix.os }}
@@ -38,7 +39,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }}${{ matrix.extra && format(',{0}', matrix.extra) || '' }}
       - if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - if: runner.os == 'macOS'
@@ -48,6 +49,9 @@ jobs:
           # The Apple silicon build must include Apple's on-device model helper.
           DISKWISE_REQUIRE_APPLE_HELPER: ${{ matrix.target == 'aarch64-apple-darwin' && '1' || '' }}
         run: cargo build --release --locked -p diskwise-cli --target ${{ matrix.target }}
+      - name: Build (${{ matrix.extra }})
+        if: matrix.extra
+        run: cargo build --release --locked -p diskwise-cli --target ${{ matrix.extra }}
       - name: Smoke test
         if: matrix.run
         run: |
@@ -58,12 +62,14 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name=diskwise-${{ matrix.target }}
-          mkdir -p "dist/$name"
-          cp target/${{ matrix.target }}/release/diskwise README.md "dist/$name/"
-          [ -f LICENSE ] && cp LICENSE "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          cd dist && (sha256sum "$name.tar.gz" 2>/dev/null || shasum -a 256 "$name.tar.gz") > "$name.tar.gz.sha256"
+          for target in ${{ matrix.target }} ${{ matrix.extra }}; do
+            name=diskwise-$target
+            mkdir -p "dist/$name"
+            cp target/$target/release/diskwise README.md "dist/$name/"
+            [ -f LICENSE ] && cp LICENSE "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+            (cd dist && (sha256sum "$name.tar.gz" 2>/dev/null || shasum -a 256 "$name.tar.gz") > "$name.tar.gz.sha256")
+          done
       - uses: actions/upload-artifact@v5
         with:
           name: diskwise-${{ matrix.target }}
