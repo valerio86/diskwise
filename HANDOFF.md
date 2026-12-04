@@ -68,7 +68,11 @@ Ollama) stays.
    from a made-up home (`dev/make_demo_home.py`); map miniatures split
    cleanable space into safe (blue) and after-a-step (amber); app ⌘4 = Over
    time; TUI messages wrap above the key hints (max 4 rows) instead of
-   replacing them.
+   replacing them. Released partly by hand again: CI's Intel Mac CLI job
+   never got a runner (built locally: `cargo build --release --locked -p
+   diskwise-cli --target x86_64-apple-darwin`, packaged as the workflow
+   does), and the `published` event never fired, so the Homebrew job was
+   run by hand: `gh workflow run homebrew.yml -f tag=vX.Y.Z`.
 0. **v0.2.3 (2026-12-03): fix for a v0.2.2 regression.** Duplicates of
    1-10 MiB (folded into "(smaller items)" by the default 10 MiB scan) were
    refused with "isn't written the way the scan has it": the new check looked
