@@ -499,23 +499,23 @@ async fn snapshots_run() -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn dupe_plan(state: State<'_, Arc<AppState>>, id: String) -> Result<DupePlan, String> {
-    with_session(&state, |s| s.dupe_plan(&id))
+async fn dupe_plan(state: State<'_, Arc<AppState>>, ids: Vec<String>) -> Result<DupePlan, String> {
+    with_session(&state, |s| s.dupe_plan(&ids))
 }
 
-/// Carry out a group's choices; may take a while (hashing, cloning), so it
+/// Carry out one or more groups' choices; may take a while (hashing, cloning), so it
 /// runs on a blocking-friendly worker thread. Then duplicates are checked again.
 #[tauri::command]
 async fn dupe_apply(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    id: String,
+    ids: Vec<String>,
     steps: Vec<diskwise_core::dupes::act::Step>,
 ) -> Result<TrashResult, String> {
     let st = Arc::clone(&state);
     let result = tauri::async_runtime::spawn_blocking(move || {
         with_session(&st, |s| {
-            s.dupe_apply(&id, &steps, &diskwise_core::actions::move_to_trash)
+            s.dupe_apply(&ids, &steps, &diskwise_core::actions::move_to_trash)
         })
     })
     .await

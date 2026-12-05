@@ -25,6 +25,8 @@ const state = {
   selected: null, // path of the selected tile in Browse
   dupes: null, // the Duplicates section's data (see refreshDupes)
   dupe: null, // id of the duplicate group shown
+  marked: new Set(), // ids of duplicate groups marked to be done together
+  lastMarked: null, // the group last marked or unmarked (for shift-click ranges)
   overtime: null, // the Over time section's data (see refreshOverTime)
   ot: null, // key of the item shown there: "g:path", "v:id" or "c:path"
   ai: null, // unrecognized folders and the local model's guesses (see refreshAi)
@@ -1009,7 +1011,46 @@ async function refreshDupes() {
   }
   const groups = state.dupes.groups;
   if (!groups.some((g) => g.id === state.dupe)) state.dupe = groups[0]?.id ?? null;
+  // Marks stay on groups that are still listed.
+  const listed = new Set(groups.map((g) => g.id));
+  for (const id of state.marked) if (!listed.has(id)) state.marked.delete(id);
   renderDupes();
+}
+
+/** Groups in the order they're listed: folders, pairs, then files. */
+function dupesInOrder() {
+  const groups = state.dupes?.groups ?? [];
+  return [...groups.filter((g) => g.folder && !g.near), ...groups.filter((g) => g.near), ...groups.filter((g) => !g.folder)];
+}
+
+/** Mark or unmark a group; with shift, everything between it and the last one too. */
+function toggleMark(id, range) {
+  const on = !state.marked.has(id);
+  const order = dupesInOrder().map((g) => g.id);
+  const [i, j] = [order.indexOf(state.lastMarked), order.indexOf(id)];
+  const ids = range && i >= 0 && j >= 0 ? order.slice(Math.min(i, j), Math.max(i, j) + 1) : [id];
+  for (const x of ids) on ? state.marked.add(x) : state.marked.delete(x);
+  state.lastMarked = id;
+  renderDupes();
+}
+
+/** The folders a group's copies sit in (matches dupes::group_folders). */
+function groupFolders(g) {
+  const dirs = g.copies.map((c) => c.path.slice(0, Math.max(c.path.lastIndexOf("/"), 1)));
+  return [...new Set(dirs)].sort().join("\n");
+}
+
+/** Mark every group with copies in the same folders as this one. */
+function markSimilar(g) {
+  const key = groupFolders(g);
+  const similar = (state.dupes?.groups ?? []).filter((x) => x.folder === g.folder && groupFolders(x) === key);
+  for (const x of similar) state.marked.add(x.id);
+  renderDupes();
+  toast(`Marked ${similar.length} ${similar.length === 1 ? "group" : "groups"} with copies in the same folders.`);
+}
+
+async function doDupes(ids) {
+  showDupePlan(ids, await invoke("dupe_plan", { ids }));
 }
 
 function dupeGroup(id) {
@@ -1065,31 +1106,73 @@ function renderDupes(progress) {
   const d = state.dupes;
   const groups = d?.groups ?? [];
   const largest = Math.max(1, ...groups.map((g) => g.reclaimable));
-  const row = (g) =>
+  // A checkbox to mark the group (shift-click marks a range), beside the row.
+  const marked = (g, button) =>
     h(
-      "button",
-      { type: "button", class: "sg-row", "data-id": g.id, title: g.copies[0].path, "aria-current": g.id === state.dupe ? "true" : null, onclick: () => showDupe(g.id) },
-      h("span", { class: "sg-title" }, baseName(g.copies[0].path), " ", h("span", { class: "dp-sub" }, `· ${g.copies.length} copies`)),
-      h("span", { class: "sg-size" }, bytes(g.reclaimable)),
-      h("span", { class: "sg-bar", "aria-hidden": "true" }, h("span", { class: "dp-fill", style: { width: `${(g.reclaimable / largest) * 100}%` } })),
+      "div",
+      { class: "dp-item" },
+      h("input", {
+        type: "checkbox",
+        class: "dp-mark",
+        checked: state.marked.has(g.id) ? true : null,
+        "aria-label": `Mark ${g.near ? g.near.b : g.copies[0].path}`,
+        onclick: (e) => {
+          e.preventDefault();
+          toggleMark(g.id, e.shiftKey);
+        },
+      }),
+      button,
+    );
+  const row = (g) =>
+    marked(
+      g,
+      h(
+        "button",
+        { type: "button", class: "sg-row", "data-id": g.id, title: g.copies[0].path, "aria-current": g.id === state.dupe ? "true" : null, onclick: () => showDupe(g.id) },
+        h("span", { class: "sg-title" }, baseName(g.copies[0].path), " ", h("span", { class: "dp-sub" }, `· ${g.copies.length} copies`)),
+        h("span", { class: "sg-size" }, bytes(g.reclaimable)),
+        h("span", { class: "sg-bar", "aria-hidden": "true" }, h("span", { class: "dp-fill", style: { width: `${(g.reclaimable / largest) * 100}%` } })),
+      ),
     );
   const section = (title, gs) => (gs.length ? h("section", { class: "sg-group" }, h("h2", {}, title), gs.map(row)) : null);
   const nearRow = (g) =>
-    h(
-      "button",
-      { type: "button", class: "sg-row", "data-id": g.id, title: `${g.near.a}\n${g.near.b}`, "aria-current": g.id === state.dupe ? "true" : null, onclick: () => showDupe(g.id) },
-      h("span", { class: "sg-title" }, baseName(g.near.b), " ", h("span", { class: "dp-sub" }, g.near.contained ? "· partial copy" : `· ${Math.floor(g.near.permille / 10)}% the same`)),
-      h("span", { class: "sg-size" }, bytes(g.reclaimable)),
-      h("span", { class: "sg-bar", "aria-hidden": "true" }, h("span", { class: "dp-fill", style: { width: `${(g.reclaimable / largest) * 100}%` } })),
+    marked(
+      g,
+      h(
+        "button",
+        { type: "button", class: "sg-row", "data-id": g.id, title: `${g.near.a}\n${g.near.b}`, "aria-current": g.id === state.dupe ? "true" : null, onclick: () => showDupe(g.id) },
+        h("span", { class: "sg-title" }, baseName(g.near.b), " ", h("span", { class: "dp-sub" }, `· ${nearShort(g.near)}`)),
+        h("span", { class: "sg-size" }, bytes(g.reclaimable)),
+        h("span", { class: "sg-bar", "aria-hidden": "true" }, h("span", { class: "dp-fill", style: { width: `${(g.reclaimable / largest) * 100}%` } })),
+      ),
     );
+  const live = state.summary?.live;
+  const markedGroups = groups.filter((g) => state.marked.has(g.id));
+  const markBar = groups.length
+    ? h(
+        "div",
+        { class: "dp-markbar" },
+        markedGroups.length
+          ? [
+              h("span", {}, `${markedGroups.length} marked · ${bytes(markedGroups.reduce((a, g) => a + g.reclaimable, 0))}`),
+              h("button", { type: "button", class: "btn primary", disabled: live ? null : true, onclick: () => doDupes(markedGroups.map((g) => g.id)) }, "Do marked…"),
+              h("button", { type: "button", class: "link", onclick: () => { state.marked.clear(); renderDupes(); } }, "Clear"),
+            ]
+          : [
+              h("span", { class: "dp-sub" }, "Tick groups to do several at once."),
+              h("button", { type: "button", class: "link", onclick: () => { for (const g of groups) state.marked.add(g.id); renderDupes(); } }, "Mark all"),
+            ],
+      )
+    : null;
   // Folders, then folders that are mostly the same, then files: acting on a
   // folder or a pair covers the files inside it.
   const pairs = groups.filter((g) => g.near);
   fill(
     $("dp-list"),
     d?.status === "ready" && !groups.length ? h("p", { class: "empty", style: { padding: "12px 10px" } }, "No duplicates that would free space.") : null,
+    markBar,
     section("Folders", groups.filter((g) => g.folder && !g.near)),
-    pairs.length ? h("section", { class: "sg-group" }, h("h2", {}, "Mostly the same"), pairs.map(nearRow)) : null,
+    pairs.length ? h("section", { class: "sg-group" }, h("h2", {}, "Mostly the same or sharing files"), pairs.map(nearRow)) : null,
     section("Files", groups.filter((g) => !g.folder)),
   );
   renderDupeDetail();
@@ -1102,6 +1185,17 @@ function showDupe(id) {
     else row.removeAttribute("aria-current");
   }
   renderDupeDetail();
+}
+
+// What kind of pair (matches NearFolders::short / title in the core).
+function nearShort(n) {
+  if (n.contained) return "partial copy";
+  if (n.overlap) return `${n.same_files.toLocaleString()} files in both`;
+  return `${Math.floor(n.permille / 10)}% the same`;
+}
+
+function nearTitle(n) {
+  return n.contained ? "Partial copy" : n.overlap ? "Share a lot of files" : "Mostly the same";
 }
 
 function renderNearDetail(g) {
@@ -1125,7 +1219,7 @@ function renderNearDetail(g) {
     h(
       "header",
       { class: "sd-head" },
-      h("p", { class: "sd-level" }, n.contained ? "Partial copy" : "Mostly the same", h("span", { class: "sd-meta" }, `${bytes(n.same_bytes)} the same${n.moved ? ` · ${n.moved} files renamed or moved` : ""}`)),
+      h("p", { class: "sd-level" }, nearTitle(n), h("span", { class: "sd-meta" }, `${bytes(n.same_bytes)} the same${n.moved ? ` · ${n.moved} files renamed or moved` : ""}`)),
       h("h1", {}, baseName(n.b)),
       h("p", { class: "sd-size" }, `${bytes(g.reclaimable)} reclaimable`),
     ),
@@ -1134,7 +1228,9 @@ function renderNearDetail(g) {
       { class: "sd-why" },
       n.contained
         ? "Everything in the second folder is also in the first."
-        : `These folders are ${Math.floor(n.permille / 10)}% the same, but not identical.`,
+        : n.overlap
+          ? `${n.same_files.toLocaleString()} files are in both folders, but neither holds all of the other, so neither goes to the Trash.`
+          : `These folders are ${Math.floor(n.permille / 10)}% the same, but not identical.`,
       " The first stays as it is.",
     ),
     h(
@@ -1178,7 +1274,7 @@ function renderNearDetail(g) {
       { class: "actions", style: { marginBottom: "24px" } },
       h(
         "button",
-        { type: "button", class: "btn primary", disabled: !live || g.steps === 0 ? true : null, onclick: async () => showDupePlan(g.id, await invoke("dupe_plan", { id: g.id })) },
+        { type: "button", class: "btn primary", disabled: !live || g.steps === 0 ? true : null, onclick: () => doDupes([g.id]) },
         "Do it…",
       ),
     ),
@@ -1258,10 +1354,11 @@ function renderDupeDetail() {
       { class: "actions" },
       h(
         "button",
-        { type: "button", class: "btn primary", disabled: !live || g.steps === 0 ? true : null, onclick: async () => showDupePlan(g.id, await invoke("dupe_plan", { id: g.id })) },
+        { type: "button", class: "btn primary", disabled: !live || g.steps === 0 ? true : null, onclick: () => doDupes([g.id]) },
         g.steps ? `Do it for ${g.steps} ${g.steps === 1 ? "copy" : "copies"}…` : "Do it…",
       ),
       g.undecided ? h("span", { class: "dp-sub" }, `${g.undecided} still your call`) : null,
+      h("button", { type: "button", class: "link", title: "Mark every group whose copies sit in the same folders as these", onclick: () => markSimilar(g) }, "Mark similar"),
     ),
   );
 }
@@ -1382,7 +1479,7 @@ async function showRemembered() {
   dialog.showModal();
 }
 
-function showDupePlan(id, plan) {
+function showDupePlan(ids, plan) {
   const dialog = $("dialog");
   if (plan.type === "refuse") {
     $("dialog-title").textContent = plan.title;
@@ -1393,14 +1490,20 @@ function showDupePlan(id, plan) {
     return;
   }
   const label = { trash: "Trash", store_once: "Store once" };
-  $("dialog-title").textContent = "Deal with these copies?";
+  $("dialog-title").textContent = plan.groups > 1 ? `Deal with ${plan.groups} groups of copies?` : "Deal with these copies?";
+  const count = (how) => plan.steps.filter((s) => s.how === how).length;
+  const shown = 60;
   fill(
     $("dialog-body"),
+    plan.keeper
+      ? null
+      : h("p", {}, [count("trash") ? `${count("trash")} to the Trash` : null, count("store_once") ? `${count("store_once")} stored once` : null].filter(Boolean).join(", ") + ". The first copy of each group stays as it is."),
     h(
       "ul",
       { class: "targets" },
-      h("li", {}, h("span", { class: "i-size dp-role r-keeper" }, "Keep"), h("span", { class: "i-path" }, plan.keeper)),
-      plan.steps.map((s) => h("li", {}, h("span", { class: `i-size dp-role r-${s.how}` }, label[s.how]), h("span", { class: "i-path" }, `${s.target.copy}  ·  ${bytes(s.bytes)}`))),
+      plan.keeper ? h("li", {}, h("span", { class: "i-size dp-role r-keeper" }, "Keep"), h("span", { class: "i-path" }, plan.keeper)) : null,
+      plan.steps.slice(0, shown).map((s) => h("li", {}, h("span", { class: `i-size dp-role r-${s.how}` }, label[s.how]), h("span", { class: "i-path" }, `${s.target.copy}  ·  ${bytes(s.bytes)}`))),
+      plan.steps.length > shown ? h("li", {}, h("span", { class: "dp-sub" }, `… and ${plan.steps.length - shown} more`)) : null,
     ),
     h("p", {}, `${bytes(plan.total)} freed in total. Each copy is checked again first: it must still match the kept one exactly. Copies moved to the Trash can be taken back out until it's emptied.`),
     plan.warning ? h("p", { class: "warning" }, plan.warning) : null,
@@ -1411,7 +1514,8 @@ function showDupePlan(id, plan) {
     if (dialog.returnValue !== "go") return;
     try {
       // Exactly the steps shown: the Rust side refuses if the group changed since.
-      const result = await invoke("dupe_apply", { id, steps: plan.steps });
+      const result = await invoke("dupe_apply", { ids, steps: plan.steps });
+      state.marked.clear();
       toast(result.failures.length ? `${result.message} ${result.failures.join("; ")}` : result.message);
     } catch (e) {
       toast(String(e));

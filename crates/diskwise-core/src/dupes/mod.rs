@@ -995,6 +995,23 @@ pub fn group_id(copies: &[Copy]) -> String {
         .to_string()
 }
 
+/// The folders a group's copies sit in (sorted, each once): groups with the
+/// same folders are "similar" (e.g. the same photos picked into two
+/// wallpaper folders), for marking them together.
+pub fn group_folders(copies: &[Copy]) -> Vec<String> {
+    let mut out: Vec<String> = copies
+        .iter()
+        .map(|c| match c.path.rsplit_once('/') {
+            Some(("", _)) => "/".to_string(),
+            Some((dir, _)) => dir.to_string(),
+            None => String::new(),
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// What the user chose in this session (keepers and per-copy actions), so a
 /// fresh check (after anything changes) doesn't throw the choices away.
 /// "Keep as is" is saved in `Prefs` instead.

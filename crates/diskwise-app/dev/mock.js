@@ -51,13 +51,15 @@
       { key: "order:a", text: "Copies in /Users/x/Projects/site are kept over copies in /Users/x/Downloads." },
     ],
     dupe_forget: () => [],
-    dupe_plan: ({ id }) => {
-      const g = F.dupes.groups.find((x) => x.id === id);
-      const steps = g.copies
-        .slice(1)
-        .filter((c) => c.action === "trash" || c.action === "store_once")
-        .map((c) => ({ target: { keeper: g.copies[0].path, copy: c.path, folder: g.folder, partial: !!g.near }, how: c.action, bytes: c.frees, synced: c.synced, reference: c.reference ?? null, can_store_once: true }));
-      return { type: "confirm", keeper: g.copies[0].path, steps, total: steps.reduce((a, s) => a + s.bytes, 0), warning: null };
+    dupe_plan: ({ ids }) => {
+      const gs = F.dupes.groups.filter((x) => ids.includes(x.id));
+      const steps = gs.flatMap((g) =>
+        g.copies
+          .slice(1)
+          .filter((c) => c.action === "trash" || c.action === "store_once")
+          .map((c) => ({ target: { keeper: g.copies[0].path, copy: c.path, folder: g.folder, partial: !!g.near }, how: c.action, bytes: c.frees, synced: c.synced, reference: c.reference ?? null, can_store_once: true })),
+      );
+      return { type: "confirm", keeper: gs.length === 1 ? gs[0].copies[0].path : null, groups: gs.length, steps, total: steps.reduce((a, s) => a + s.bytes, 0), warning: null };
     },
     dupe_apply: () => ({ moved: 0, bytes: 0, failures: [], message: "Preview: nothing was changed." }),
     summary: () => F.summary,
@@ -152,7 +154,12 @@
         showDupe(F.dupes.groups.filter((g) => g.near)[Number(q.get("near"))].id);
       }
       const g = dupeGroup(state.dupe);
-      if (q.get("dupeplan") && g) showDupePlan(g.id, await invoke("dupe_plan", { id: g.id }));
+      if (q.get("marked")) {
+        await refreshDupes();
+        for (const x of F.dupes.groups.slice(0, Number(q.get("marked")))) state.marked.add(x.id);
+        renderDupes();
+      }
+      if (q.get("dupeplan") && g) doDupes(state.marked.size ? [...state.marked] : [g.id]);
       if (q.get("intentional") && g) chooseIntentional(g.id, g.copies[1].path);
       if (q.get("remembered")) {
         F.dupes.remembered = 2;

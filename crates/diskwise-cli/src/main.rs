@@ -1535,7 +1535,7 @@ fn print_dupes(r: &diskwise_core::dupes::Report, top: usize) {
         let files: usize = r.groups.iter().map(|g| g.copies.len() - 1).sum();
         let folders: usize = r.folders.iter().map(|g| g.copies.len() - 1).sum();
         println!(
-            "{} reclaimable: {} extra folder copies, {} folders mostly the same as another, {} extra file copies.",
+            "{} reclaimable: {} extra folder copies, {} folder pairs mostly the same or sharing files, {} extra file copies.",
             human_bytes(r.reclaimable()),
             folders,
             r.near_folders.len(),
@@ -1546,9 +1546,9 @@ fn print_dupes(r: &diskwise_core::dupes::Report, top: usize) {
             "  trash       a stray copy: next to it as \"copy\", \"(1)\", \"_1\" or as its .gz, or left in Downloads"
         );
         println!(
-            "  store once  in doubt (or shared with a folder that's mostly the same): becomes a clone, so both"
+            "  store once  in doubt (or shared with a folder listed below): becomes a clone, so both paths"
         );
-        println!("              paths keep working and the contents are stored once");
+        println!("              keep working and the contents are stored once");
         println!("  review      in doubt, and a clone isn't possible here: your call\n");
     }
     if !r.folders.is_empty() {
@@ -1574,12 +1574,18 @@ fn print_dupes(r: &diskwise_core::dupes::Report, top: usize) {
         println!();
     }
     if !r.near_folders.is_empty() {
-        println!("Mostly the same (the first stays as it is)");
+        println!("Mostly the same, or sharing a lot of files (the first stays as it is)");
         for n in r.near_folders.iter().take(top) {
             let what = if n.contained {
                 "partial copy: everything in the second is also in the first".to_string()
+            } else if n.overlap {
+                format!(
+                    "share a lot of files: {} files ({}) are in both",
+                    n.same_files,
+                    human_bytes(n.same_bytes)
+                )
             } else {
-                format!("{}% the same", n.permille / 10)
+                n.short()
             };
             let action = n.copies.get(1).and_then(|c| c.action);
             let mark = match action {

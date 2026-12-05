@@ -101,7 +101,10 @@ pub struct DupesView {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DupePlan {
     Confirm {
-        keeper: String,
+        /// The kept copy, when the plan is for one group.
+        keeper: Option<String>,
+        /// How many groups the plan covers.
+        groups: usize,
         steps: Vec<Step>,
         total: u64,
         warning: Option<String>,
@@ -356,55 +359,74 @@ impl Session {
         Ok(self.prefs.remembered())
     }
 
-    pub fn dupe_plan(&self, id: &str) -> DupePlan {
+    /// What "Do it" would do for one group, or for several marked together
+    /// (in list order: folders, pairs, then files).
+    pub fn dupe_plan(&self, ids: &[String]) -> DupePlan {
         if !self.live {
             return DupePlan::Refuse {
                 title: "Scan again first".into(),
                 body: "This is a saved scan, so diskwise won't change anything from it.".into(),
             };
         }
-        let Some(g) = self.dupe_groups.iter().find(|g| g.id == id) else {
+        let groups: Vec<&GroupState> = self
+            .dupe_groups
+            .iter()
+            .filter(|g| ids.contains(&g.id))
+            .collect();
+        if groups.is_empty() || groups.len() != ids.len() {
             return DupePlan::Refuse {
                 title: "Not listed any more".into(),
-                body: "That group of duplicates has changed. Look at the list again.".into(),
+                body: if ids.len() > 1 {
+                    "Some of the marked groups have changed. Look at the list again."
+                } else {
+                    "That group of duplicates has changed. Look at the list again."
+                }
+                .into(),
             };
-        };
-        let plan = act::plan(&g.copies, g.folder, g.partial);
+        }
+        let several = groups.len() > 1;
+        let plan = act::plan_many(
+            groups
+                .iter()
+                .map(|g| (g.copies.as_slice(), g.folder, g.partial)),
+        );
         if plan.steps.is_empty() {
             return DupePlan::Refuse {
                 title: "Nothing chosen yet".into(),
-                body: if plan.undecided > 0 {
-                    "The extra copies here are your call: choose what happens to each one first."
-                        .into()
-                } else {
-                    "Nothing in this group is set to change.".into()
-                },
+                body: match (plan.undecided > 0, several) {
+                    (true, false) => "The extra copies here are your call: choose what happens to each one first.",
+                    (true, true) => "The extra copies in the marked groups are your call: choose what happens to them first.",
+                    (false, false) => "Nothing in this group is set to change.",
+                    (false, true) => "Nothing in the marked groups is set to change.",
+                }
+                .into(),
             };
         }
         DupePlan::Confirm {
-            keeper: g.copies[0].path.clone(),
+            keeper: (!several).then(|| groups[0].copies[0].path.clone()),
+            groups: groups.len(),
             total: plan.total(),
             warning: plan.warning(),
             steps: plan.steps,
         }
     }
 
-    /// Carry out a group's chosen actions (worked out again here: the UI isn't
-    /// trusted), each checked right before it runs.
+    /// Carry out the chosen actions of one or more groups (worked out again
+    /// here: the UI isn't trusted), each checked right before it runs.
     pub fn dupe_apply(
         &mut self,
-        id: &str,
+        ids: &[String],
         confirmed: &[Step],
         trasher: &dyn Fn(&Path) -> Result<(), String>,
     ) -> TrashResult {
-        let steps = match self.dupe_plan(id) {
+        let steps = match self.dupe_plan(ids) {
             // Only what the user saw and confirmed: the group may have been
             // checked again (and its choices changed) while the dialog was open.
             DupePlan::Confirm { steps, .. } if steps != confirmed => {
                 return TrashResult {
                     moved: 0,
                     bytes: 0,
-                    failures: vec!["This group changed after you confirmed (it was checked again). Look at it again and confirm.".into()],
+                    failures: vec!["The duplicates changed after you confirmed (they were checked again). Look again and confirm.".into()],
                     message: "Nothing was changed.".into(),
                 };
             }
@@ -440,8 +462,8 @@ impl Session {
             }
         }
         self.reanalyze();
-        // The group is done with (what's left is re-checked in the background).
-        self.dupe_groups.retain(|g| g.id != id);
+        // The groups are done with (what's left is re-checked in the background).
+        self.dupe_groups.retain(|g| !ids.contains(&g.id));
         let mut message = diskwise_core::wording::dupes_done(trashed, stored, freed);
         if !failures.is_empty() {
             message.push_str(&format!(" {} failed.", failures.len()));
@@ -617,16 +639,30 @@ mod tests {
         assert!(s.dupe_set_action(&id, &other, Action::Trash).unwrap());
         assert!(!s.dupe_set_action(&id, &other, Action::Trash).unwrap());
 
-        let DupePlan::Confirm { steps, .. } = s.dupe_plan(&id) else {
+        let ids = [id.clone()];
+        let DupePlan::Confirm {
+            steps,
+            keeper,
+            groups,
+            ..
+        } = s.dupe_plan(&ids)
+        else {
             panic!("expected a plan");
         };
+        assert_eq!(groups, 1);
+        assert!(keeper.is_some_and(|k| k.ends_with("/Docs/a.bin")));
+        // A group that isn't listed makes the whole plan stale.
+        assert!(matches!(
+            s.dupe_plan(&[id.clone(), "gone".into()]),
+            DupePlan::Refuse { .. }
+        ));
         assert_eq!(steps.len(), 2);
         let fake = |p: &Path| std::fs::remove_file(p).map_err(|e| e.to_string());
         // A plan other than the one shown is refused.
-        let refused = s.dupe_apply(&id, &steps[..1], &fake);
+        let refused = s.dupe_apply(&ids, &steps[..1], &fake);
         assert_eq!(refused.moved, 0);
         assert!(d.join("Other/a.bin").exists());
-        let result = s.dupe_apply(&id, &steps, &fake);
+        let result = s.dupe_apply(&ids, &steps, &fake);
         assert_eq!(result.moved, 2, "{:?}", result.failures);
         assert!(d.join("Docs/a.bin").exists());
         assert!(!d.join("Other/a.bin").exists());
@@ -651,7 +687,10 @@ mod tests {
         s.live = false;
         assert!(s.begin_dupes().is_none());
         assert_eq!(s.dupes_view().status, "unavailable");
-        assert!(matches!(s.dupe_plan("x"), DupePlan::Refuse { .. }));
+        assert!(matches!(
+            s.dupe_plan(&["x".into()]),
+            DupePlan::Refuse { .. }
+        ));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

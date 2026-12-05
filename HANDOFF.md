@@ -78,6 +78,33 @@ diskwise-cli --target <t>` then `dev/package-cli.sh <t>` → `dist/`; the app
 as in the v0.2.3 note), then `gh release create` with the run's other
 artifacts.
 
+**On main since v0.2.4 (2026-12-04, unreleased): marking several duplicate
+groups, and "share a lot of files" pairs.** The user had ~40 near-identical
+wallpaper rows and asked to do many at once; their folders (`~/Pictures/2017-wallpapers`,
+`~/google-drive/Wallpapers/DV trip`…) are overlapping picks from the same
+photos, neither 90% the same nor a partial copy, so the folder check missed
+them. Agreed with the user:
+- `NearFolders.overlap` (+ `same_files`): two folders sharing ≥ 5 files and
+  ≥ 20 MB, or ≥ half of the smaller one (smaller ≥ 10 MB), freeing ≥ 1 MB.
+  Store once or keep, never Trash (`pair_choices` already did that for
+  non-contained pairs; `apply_pair` refuses Trash with files only in the copy).
+  `find_near` runs two passes: mostly-the-same/partial pairs claim folders
+  first, overlaps after, and a pair is skipped if anything above *or below*
+  it was reported (otherwise a parent overlap hid a closer copy). On their
+  home: one row ~/Pictures ↔ ~/google-drive, 67 files, 153 MB; 23 wallpaper
+  file rows folded into it.
+- Fixed a double count: a pair above an identical folder copy also counted
+  that copy's files (matched files whose *first* side is inside an extra
+  folder copy are now dropped too; `Matched.first_display`).
+- Marking: `act::plan_many`, `dupes::group_folders` ("similar" = same set of
+  folders). TUI `x`/`a`/`f`, `d` does the marked groups (or the selected
+  one); app checkboxes (shift-click range), "Mark all", "Do marked…", "Mark
+  similar"; `dupe_plan`/`dupe_apply` take `ids` (refused if any group is no
+  longer listed). "Your call" copies are skipped and counted in the warning.
+- The user's "identical 2018-wallpapers folders not listed" was not a bug:
+  they had stored them once on 2026-11-28, so they free nothing.
+The user tried it on their wallpapers (TUI): "all works properly (folder, multiselect)".
+
 **Open, roughly by value:**
 0. **v0.2.4 (2026-12-03):** README rewritten for users with screenshots
    from a made-up home (`dev/make_demo_home.py`); map miniatures split

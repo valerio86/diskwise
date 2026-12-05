@@ -199,8 +199,12 @@ and suggest which copy to keep (the one outside Downloads/Desktop, without
   BLAKE3 hash. Full hashes are cached (`~/Library/Caches/diskwise`,
   `~/.cache/diskwise` on Linux), so reruns only read files that changed.
 - Copied **folders** are reported once, at their top, not as hundreds of
-  files. Folders that are **mostly the same**, or where one is a **partial
-  copy** of the other, are listed too, with what's only on each side.
+  files. Folders that are **mostly the same**, where one is a **partial
+  copy** of the other, or that **share a lot of files** (say, wallpapers
+  picked from the same photos: at least 5 files and 20 MB, or half of the
+  smaller folder) are listed too, as one row each, with what's only on each
+  side. Folders that only share files are never sent to the Trash: their
+  shared files can be stored once.
 - An **uncompressed copy of a `.gz`** (`scan.tif` holding exactly what
   `scan.tif.gz` does) counts as a copy. The name only says where to look: the
   decompressed contents must match.
@@ -217,7 +221,10 @@ and suggest which copy to keep (the one outside Downloads/Desktop, without
   something may refer to by its path (a link to it, a Lightroom catalog or
   LaTeX document close above it): Store once keeps the path working.
 - In the TUI and the app you can also keep a different copy ("always prefer
-  this folder?") and carry out a group's choices. Every step is checked again
+  this folder?") and carry out a group's choices, or mark several groups and
+  do them together (TUI: `x` marks, `a` marks all, `f` marks every group with
+  copies in the same folders; the app: tick boxes, shift-click for a range,
+  "Mark similar"). Copies still marked "your call" are skipped. Every step is checked again
   first: the copy must be unchanged and still identical to the kept one.
   Choices are saved in `~/Library/Application Support/diskwise/duplicates.json`
   (`~/.config/diskwise/` on Linux), and can be listed and undone in both UIs.

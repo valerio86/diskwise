@@ -179,6 +179,20 @@ pub fn plan(copies: &[super::Copy], folder: bool, partial: bool) -> GroupPlan {
     out
 }
 
+/// The steps for several groups at once (each as for `plan`: its copies, keeper
+/// first, whether it's a folder, whether it's a pair), in the order given.
+pub fn plan_many<'a>(
+    groups: impl IntoIterator<Item = (&'a [super::Copy], bool, bool)>,
+) -> GroupPlan {
+    let mut out = GroupPlan::default();
+    for (copies, folder, partial) in groups {
+        let p = plan(copies, folder, partial);
+        out.steps.extend(p.steps);
+        out.undecided += p.undecided;
+    }
+    out
+}
+
 /// Every reason not to act on `t` right now.
 pub fn check(snap: &Snapshot, protection: &Protection, t: &Target) -> Result<(), String> {
     if snap.platform() != crate::platform::CURRENT {

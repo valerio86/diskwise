@@ -32,9 +32,11 @@ const MAX_ENTRIES: usize = 200_000;
 const TOTALS_SLACK: f64 = 0.01;
 
 /// Folders that are mostly the same: a copy that drifted (renamed, added or
-/// removed a few files), or a partial copy. The first stays as it is; the
-/// second can store once the files it shares with the first (preselected
-/// where clones work) or, for a partial copy, go to the Trash.
+/// removed a few files), a partial copy, or two folders that share a lot of
+/// files (overlapping selections, e.g. wallpapers picked from the same
+/// photos). The first stays as it is; the second can store once the files it
+/// shares with the first (preselected where clones work) or, for a partial
+/// copy only, go to the Trash.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NearFolders {
     /// Probably the original (by location and name), then the other.
@@ -58,6 +60,13 @@ pub struct NearFolders {
     /// Everything in `b` is also in `a` (a partial copy), rather than the two
     /// being mostly the same.
     pub contained: bool,
+    /// Neither mostly the same nor a partial copy: the two only share a lot
+    /// of files (store once or keep, never the Trash).
+    #[serde(default)]
+    pub overlap: bool,
+    /// Files of the second side with the same contents in the first.
+    #[serde(default)]
+    pub same_files: u64,
     /// `a` (kept) and `b` with its suggested action: "store once" the files
     /// `b` shares with `a` (each becomes a clone of its match), or, for a
     /// partial copy, the Trash. `frees` on `b` is what store once frees.
@@ -69,10 +78,36 @@ pub struct NearFolders {
     pub(crate) pairs: Vec<Matched>,
 }
 
+impl NearFolders {
+    /// What kind of pair this is, for a list: "partial copy", "12 files in
+    /// both" or "95% the same".
+    pub fn short(&self) -> String {
+        if self.contained {
+            "partial copy".into()
+        } else if self.overlap {
+            format!("{} files in both", self.same_files)
+        } else {
+            format!("{}% the same", self.permille / 10)
+        }
+    }
+
+    /// A heading for the pair's details.
+    pub fn title(&self) -> &'static str {
+        if self.contained {
+            "Partial copy"
+        } else if self.overlap {
+            "Share a lot of files"
+        } else {
+            "Mostly the same"
+        }
+    }
+}
+
 /// One file of the second folder and the file of the first with the same contents.
 #[derive(Debug, Clone)]
 pub(crate) struct Matched {
     pub first: PathBuf,
+    pub first_display: String,
     pub second: PathBuf,
     pub second_display: String,
 }
@@ -88,8 +123,14 @@ pub(super) struct Found {
 
 /// At least this share of bytes must match (per thousand).
 const NEAR_PERMILLE: u32 = 900;
-/// Not worth reporting below this (bytes of the larger side).
+/// Not worth reporting below this (bytes of the smaller side).
 const NEAR_MIN_SIZE: u64 = 10 << 20;
+/// Folders that share at least this many files and bytes are reported even
+/// when that's less than half of either ("share a lot of files").
+const OVERLAP_MIN_FILES: u64 = 5;
+const OVERLAP_MIN_BYTES: u64 = 20 << 20;
+/// …and only if storing them once frees at least this much.
+const OVERLAP_MIN_FREES: u64 = 1 << 20;
 /// Don't hash more than this per pair to compare them.
 const NEAR_MAX_HASH: u64 = 4 << 30;
 /// Don't hash more than this in all comparisons of one run together.
@@ -365,9 +406,11 @@ fn find_near(
                 return None;
             }
             // Worth a full comparison only if at least half of the smaller
-            // side is already known to be on both.
+            // side (or enough to share a lot of files) is already known to be
+            // on both.
             let est = estimate(&a, &b);
-            (est * 2 >= lo).then(|| (depth(&a).min(depth(&b)), est, a, b))
+            (est * 2 >= lo || est >= OVERLAP_MIN_BYTES)
+                .then(|| (depth(&a).min(depth(&b)), est, a, b))
         })
         .collect();
     // Shallowest first (report the top); at one depth, the strongest first.
@@ -379,25 +422,61 @@ fn find_near(
         budget: NEAR_TOTAL_HASH,
         read: 0,
     };
-    for (_, _, a, b) in scored {
-        let taken = out
-            .iter()
-            .any(|n| [&n.a, &n.b].iter().any(|f| under(&a, f) || under(&b, f)));
-        // Folders the user keeps as they are (or marked intentional) aren't news.
-        if taken || prefs.is_kept(&a) || prefs.is_kept(&b) {
-            continue;
-        }
-        if hashes.budget == 0 {
-            break;
-        }
-        if let Some(n) = compare(snap, &a, &b, known, &mut hashes)
-            && (n.permille >= NEAR_PERMILLE || n.contained)
-        {
-            // Files inside an exact folder copy are dealt with there.
-            let mut n = n;
-            n.pairs
-                .retain(|m| !covered.iter().any(|c| inside(&m.second_display, c)));
-            out.push(with_action(snap, n, ctx));
+    // Two passes: copies that drifted and partial copies first, then folders
+    // that only share a lot of files, among what's left. A broad pair above
+    // (two parents sharing a few files) never hides a closer copy below it.
+    let mut compared: HashMap<(String, String), Option<NearFolders>> = HashMap::new();
+    for overlaps in [false, true] {
+        for (_, _, a, b) in &scored {
+            // Each folder in one pair only, with nothing reported above or
+            // below it either.
+            let taken = out.iter().any(|n| {
+                [&n.a, &n.b]
+                    .iter()
+                    .any(|f| under(a, f) || under(b, f) || under(f, a) || under(f, b))
+            });
+            // Folders the user keeps as they are (or marked intentional) aren't news.
+            if taken || prefs.is_kept(a) || prefs.is_kept(b) {
+                continue;
+            }
+            let key = (a.clone(), b.clone());
+            if !compared.contains_key(&key) {
+                if hashes.budget == 0 {
+                    break;
+                }
+                let n = compare(snap, a, b, known, &mut hashes);
+                compared.insert(key.clone(), n);
+            }
+            let Some(n) = compared.get(&key).and_then(Option::as_ref) else {
+                continue;
+            };
+            let wanted = if overlaps {
+                n.overlap
+            } else {
+                n.permille >= NEAR_PERMILLE || n.contained
+            };
+            if !wanted {
+                continue;
+            }
+            // Files inside an exact folder copy are dealt with there, on
+            // either side: storing once against a copy that is itself being
+            // stored once (or trashed) would count the same space twice.
+            let mut n = n.clone();
+            n.pairs.retain(|m| {
+                !covered
+                    .iter()
+                    .any(|c| inside(&m.second_display, c) || inside(&m.first_display, c))
+            });
+            if n.pairs.is_empty() {
+                continue;
+            }
+            let n = with_action(snap, n, ctx);
+            // Folders that only share files are news only if storing them
+            // once frees something worth a row.
+            if n.overlap && n.reclaimable < OVERLAP_MIN_FREES {
+                continue;
+            }
+            out.push(n);
         }
     }
     out.sort_by(|x, y| y.same_bytes.cmp(&x.same_bytes).then(x.a.cmp(&y.a)));
@@ -480,8 +559,9 @@ fn flip(n: NearFolders) -> NearFolders {
         .iter()
         .map(|m| Matched {
             first: m.second.clone(),
+            first_display: m.second_display.clone(),
             second: m.first.clone(),
-            second_display: String::new(),
+            second_display: m.first_display.clone(),
         })
         .collect();
     NearFolders {
@@ -614,6 +694,14 @@ fn compare(
     let b_in_a = only_b_count == 0 && size_b >= NEAR_MIN_SIZE && size_b <= size_a;
     // (Nearly identical pairs are "mostly the same", whichever has a file more.)
     let contained = (a_in_b || b_in_a) && permille < NEAR_PERMILLE;
+    // Otherwise they may still share a lot: enough files and bytes, or at
+    // least half of the smaller side.
+    let same_files = matched.len() as u64;
+    let smaller = size_a.min(size_b);
+    let overlap = !contained
+        && permille < NEAR_PERMILLE
+        && smaller >= NEAR_MIN_SIZE
+        && ((same_files >= OVERLAP_MIN_FILES && same >= OVERLAP_MIN_BYTES) || same * 2 >= smaller);
     // Otherwise the likelier original first.
     let swap = if contained {
         a_in_b && !b_in_a
@@ -624,6 +712,7 @@ fn compare(
         .iter()
         .map(|&(i, j)| Matched {
             first: fa[i].2.clone(),
+            first_display: format!("{a}/{}", fa[i].0),
             second: fb[j].2.clone(),
             second_display: format!("{b}/{}", fb[j].0),
         })
@@ -643,6 +732,8 @@ fn compare(
         only_b_count,
         moved,
         contained,
+        overlap,
+        same_files,
         copies: Vec::new(),
         reclaimable: 0,
         pairs,
@@ -652,6 +743,7 @@ fn compare(
             .iter()
             .map(|&(i, j)| Matched {
                 first: fb[j].2.clone(),
+                first_display: format!("{b}/{}", fb[j].0),
                 second: fa[i].2.clone(),
                 second_display: format!("{a}/{}", fa[i].0),
             })
@@ -1088,6 +1180,65 @@ mod tests {
         );
         assert_eq!(n.copies.len(), 2);
         assert!(n.reclaimable > 0);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn overlapping_selections_share_a_lot_of_files() {
+        let d = dir("overlap");
+        let big = |seed: u8| content(seed, 4 << 20);
+        // Two wallpaper picks from the same photos: 6 in both, 4 only in each.
+        for i in 0..10u8 {
+            write(&d.join(format!("Pictures/2017/p{i}.jpg")), &big(40 + i));
+        }
+        for i in 0..6u8 {
+            write(&d.join(format!("Drive/DV trip/p{i}.jpg")), &big(40 + i));
+        }
+        for i in 0..4u8 {
+            write(&d.join(format!("Drive/DV trip/own{i}.jpg")), &big(80 + i));
+        }
+        // The default scan (files under 10 MiB are folded into their folder).
+        let snap = crate::snapshot(&d, crate::ScanOptions::default(), false).unwrap();
+        let r = find_dupes(&snap, None, None, &super::super::Prefs::default());
+        assert_eq!(r.near_folders.len(), 1, "{:?}", r.near_folders);
+        let n = &r.near_folders[0];
+        assert!(n.overlap && !n.contained, "{n:?}");
+        assert!(n.permille < NEAR_PERMILLE);
+        assert_eq!(n.same_files, 6);
+        assert_eq!((n.only_a_count, n.only_b_count), (4, 4));
+        assert_eq!(n.copies[1].action, Some(Action::StoreOnce));
+        assert!(
+            !super::super::pair_choices(&n.copies, n.contained).contains(&Action::Trash),
+            "neither folder is a full copy: never the Trash"
+        );
+        // Its files are acted on through the pair, not listed again.
+        assert!(r.groups.is_empty(), "{:?}", r.groups);
+        assert!(n.reclaimable >= 6 * (4 << 20) && n.reclaimable < 7 * (4 << 20));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_folder_copy_is_not_counted_again_by_a_pair_above_it() {
+        let d = dir("twice");
+        let big = |seed: u8| content(seed, 4 << 20);
+        for i in 0..3u8 {
+            write(&d.join(format!("Pictures/2018/p{i}.jpg")), &big(60 + i));
+            write(&d.join(format!("Drive/2018/p{i}.jpg")), &big(60 + i));
+        }
+        // Third copies of two of them elsewhere in Drive.
+        write(&d.join("Drive/Austria/p0.jpg"), &big(60));
+        write(&d.join("Drive/Austria/p1.jpg"), &big(61));
+        let r = find_dupes(&scan(&d), None, None, &super::super::Prefs::default());
+        assert_eq!(r.folders.len(), 1, "{:?}", r.folders);
+        // Five extra copies at most: the folder's three and Austria's two.
+        let most = 5 * ((4 << 20) + (64 << 10));
+        assert!(
+            r.reclaimable() <= most,
+            "{} > {most}: {:?} {:?}",
+            r.reclaimable(),
+            r.near_folders,
+            r.groups
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 

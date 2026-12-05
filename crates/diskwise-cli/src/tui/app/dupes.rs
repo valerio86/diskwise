@@ -152,6 +152,10 @@ impl App {
                 || g.copies[1..].iter().any(|c| c.action != Some(Action::Keep))
         });
         self.dupe_groups = groups;
+        // Marks stay on groups that are still listed.
+        let listed: std::collections::HashSet<&str> =
+            self.dupe_groups.iter().map(|g| g.id.as_str()).collect();
+        self.dupe_marked.retain(|id| listed.contains(id.as_str()));
         self.dupe_state = DupeState::Ready {
             shared: r.already_shared.len(),
             kept: r.kept.len() + r.kept_folders.len(),
@@ -370,7 +374,78 @@ impl App {
         true
     }
 
-    /// Ask to carry out the selected group's chosen actions.
+    /// Mark or unmark the selected group, then move to the next one.
+    pub fn toggle_mark(&mut self) {
+        let Some(id) = self.selected_group().map(|g| g.id.clone()) else {
+            return;
+        };
+        if !self.dupe_marked.remove(&id) {
+            self.dupe_marked.insert(id);
+        }
+        self.move_dupe(1);
+        self.mark_status();
+    }
+
+    /// Mark every group, or clear the marks if they all are.
+    pub fn toggle_mark_all(&mut self) {
+        if !self.dupe_groups.is_empty() && self.dupe_marked.len() == self.dupe_groups.len() {
+            self.dupe_marked.clear();
+        } else {
+            self.dupe_marked = self.dupe_groups.iter().map(|g| g.id.clone()).collect();
+        }
+        self.mark_status();
+    }
+
+    /// Mark every group whose copies sit in the same folders as the selected
+    /// group's (e.g. the same photos picked into two wallpaper folders).
+    pub fn mark_similar(&mut self) {
+        let Some(g) = self.selected_group() else {
+            return;
+        };
+        let folders = dupes::group_folders(&g.copies);
+        let similar: Vec<String> = self
+            .dupe_groups
+            .iter()
+            .filter(|h| h.folder == g.folder && dupes::group_folders(&h.copies) == folders)
+            .map(|h| h.id.clone())
+            .collect();
+        let n = similar.len();
+        self.dupe_marked.extend(similar);
+        self.status = Some(format!(
+            "Marked {n} {} with copies in {}. {}",
+            if n == 1 { "group" } else { "groups" },
+            folders
+                .iter()
+                .map(|f| super::tilde_path(f))
+                .collect::<Vec<_>>()
+                .join(" and "),
+            self.marked_summary()
+        ));
+    }
+
+    fn marked_summary(&self) -> String {
+        if self.dupe_marked.is_empty() {
+            return "Nothing marked.".into();
+        }
+        let freed: u64 = self
+            .dupe_groups
+            .iter()
+            .filter(|g| self.dupe_marked.contains(&g.id))
+            .map(|g| g.reclaimable)
+            .sum();
+        format!(
+            "{} marked ({}): d does them all.",
+            self.dupe_marked.len(),
+            diskwise_core::human_bytes(freed)
+        )
+    }
+
+    fn mark_status(&mut self) {
+        self.status = Some(self.marked_summary());
+    }
+
+    /// Ask to carry out the chosen actions of the marked groups, or of the
+    /// selected group when none is marked.
     pub fn request_dupe_actions(&mut self) {
         if !self.live {
             self.modal = Some(Modal::Message {
@@ -379,15 +454,34 @@ impl App {
             });
             return;
         }
-        let Some(g) = self.selected_group() else {
-            return;
+        // In list order: folders, then pairs, then files.
+        let groups: Vec<&DupeGroup> = if self.dupe_marked.is_empty() {
+            self.selected_group().into_iter().collect()
+        } else {
+            self.dupe_groups
+                .iter()
+                .filter(|g| self.dupe_marked.contains(&g.id))
+                .collect()
         };
-        let plan = act::plan(&g.copies, g.folder, g.partial);
+        if groups.is_empty() {
+            return;
+        }
+        let several = groups.len() > 1;
+        let count = groups.len();
+        let plan = act::plan_many(
+            groups
+                .iter()
+                .map(|g| (g.copies.as_slice(), g.folder, g.partial)),
+        );
         if plan.steps.is_empty() {
             self.modal = Some(Modal::Message {
                 title: "Nothing chosen yet".into(),
-                body: if plan.undecided > 0 {
+                body: if plan.undecided > 0 && several {
+                    "The extra copies in the marked groups are your call: choose what happens to them first (select one with ← → and press space).".into()
+                } else if plan.undecided > 0 {
                     "The extra copies here are your call: select one with ← → and press space to choose what happens to it.".into()
+                } else if several {
+                    "Nothing in the marked groups is set to change.".into()
                 } else {
                     "Nothing in this group is set to change.".into()
                 },
@@ -396,7 +490,11 @@ impl App {
         }
         let warning = plan.warning();
         let plan = plan.steps;
-        self.modal = Some(Modal::ConfirmDupes { plan, warning });
+        self.modal = Some(Modal::ConfirmDupes {
+            plan,
+            groups: count,
+            warning,
+        });
     }
 
     /// Carry out a confirmed plan, checking each step again right before it.
@@ -438,6 +536,7 @@ impl App {
         }
         self.reindex();
         self.selected = self.selected.min(self.entries().len().saturating_sub(1));
+        self.dupe_marked.clear();
         self.start_dupes();
         let mut msg = diskwise_core::wording::dupes_done(trashed, stored, freed);
         if !failures.is_empty() {
@@ -666,6 +765,50 @@ mod tests {
         });
         assert!(msg.contains("Trash"), "{msg}");
         assert!(!d.join("Part/P").exists() && d.join("Full/P/f1.bin").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn similar_groups_are_marked_and_done_together() {
+        let d = dir("marked");
+        let photo = |seed: u32| -> Vec<u8> {
+            (0..(2u32 << 20))
+                .map(|i| (i.wrapping_mul(31).wrapping_add(seed) % 251) as u8)
+                .collect()
+        };
+        // Three photos picked into two wallpaper folders, one more elsewhere.
+        for i in 0..3 {
+            write(&d.join(format!("Pictures/2017/p{i}.jpg")), &photo(i));
+            write(&d.join(format!("Drive/Trip/p{i}.jpg")), &photo(i));
+        }
+        write(&d.join("Pictures/2017/only.txt"), b"a");
+        write(&d.join("Drive/Trip/only.txt"), b"b");
+        write(&d.join("Pictures/2017/q.jpg"), &photo(9));
+        write(&d.join("Elsewhere/q.jpg"), &photo(9));
+        let mut app = app_for(&d);
+        assert_eq!(app.dupe_groups.len(), 4, "{:?}", app.dupe_groups);
+        app.dupe_sel = app
+            .dupe_groups
+            .iter()
+            .position(|g| g.copies.iter().any(|c| c.path.ends_with("/Trip/p0.jpg")))
+            .unwrap();
+        app.mark_similar();
+        assert_eq!(app.dupe_marked.len(), 3, "{:?}", app.status);
+        app.request_dupe_actions();
+        let Some(Modal::ConfirmDupes { plan, groups, .. }) = app.modal.take() else {
+            panic!("expected a confirmation: {:?}", app.modal);
+        };
+        assert_eq!((groups, plan.len()), (3, 3));
+        assert!(plan.iter().all(|s| !s.target.copy.ends_with("q.jpg")));
+        let msg = app.apply_dupes(&plan, |_: &Path| Err("no Trash here".into()));
+        assert!(msg.starts_with("Stored 3 copies once"), "{msg}");
+        assert!(app.dupe_marked.is_empty(), "marks are cleared after");
+        // Marking all, then again, clears them.
+        app.dupe_groups.truncate(2);
+        app.toggle_mark_all();
+        assert_eq!(app.dupe_marked.len(), 2);
+        app.toggle_mark_all();
+        assert!(app.dupe_marked.is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

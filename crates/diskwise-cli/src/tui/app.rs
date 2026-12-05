@@ -74,6 +74,8 @@ pub enum Modal {
     /// Carry out a duplicate group's chosen actions.
     ConfirmDupes {
         plan: Vec<PlanItem>,
+        /// How many groups the plan covers (several when rows were marked).
+        groups: usize,
         warning: Option<String>,
     },
     /// After the user picked another keeper: remember it for these folders?
@@ -130,6 +132,8 @@ pub struct App {
     pub dupe_sel: usize,
     /// Which copy of the selected group is selected (0 = the keeper).
     pub copy_sel: usize,
+    /// Groups marked to be carried out together (by id).
+    pub dupe_marked: std::collections::HashSet<String>,
     pub prefs: diskwise_core::dupes::Prefs,
     /// None in tests, and when the saved file couldn't be read (so it's never
     /// overwritten).
@@ -195,6 +199,7 @@ impl App {
             dupe_groups: Vec::new(),
             dupe_sel: 0,
             copy_sel: 0,
+            dupe_marked: Default::default(),
             prefs: Default::default(),
             prefs_path: None,
             prefs_unreadable: false,

@@ -1307,16 +1307,26 @@ fn draw_dupes(f: &mut Frame, app: &App, area: Rect) {
                 .collect::<Vec<_>>()
                 .join(" · ");
             let what = match &g.near {
-                Some(n) if n.contained => "partial copy".to_string(),
-                Some(n) => format!("{}% the same", n.permille / 10),
+                Some(n) => n.short(),
                 None if g.folder => format!("folder · {} files", g.files),
                 None => format!("file · {}", human_bytes(g.size)),
             };
+            let marked = app.dupe_marked.contains(&g.id);
             Row::new(vec![
                 Cell::from(Line::from(human_bytes(g.reclaimable)).right_aligned()),
                 Cell::from(format!("{} copies", g.copies.len())),
                 Cell::from(Span::styled(what, muted())),
-                Cell::from(middle_ellipsis(&tilde(&g.copies[0].path), path_width)),
+                Cell::from(Line::from(vec![
+                    if marked {
+                        Span::styled("✓ ", accent().bold())
+                    } else {
+                        Span::raw("  ")
+                    },
+                    Span::raw(middle_ellipsis(
+                        &tilde(&g.copies[0].path),
+                        path_width.saturating_sub(2),
+                    )),
+                ])),
                 Cell::from(Span::styled(plan, muted())),
             ])
             .style(if i == app.dupe_sel {
@@ -1341,11 +1351,7 @@ fn draw_dupes(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_near_details(f: &mut Frame, app: &App, n: &diskwise_core::dupes::NearFolders, area: Rect) {
-    let title = if n.contained {
-        "Partial copy"
-    } else {
-        "Mostly the same"
-    };
+    let title = n.title();
     let folder = |i: usize, label: &str, path: &str, size: u64, files: u64| {
         let pointer = if app.copy_sel == i { "❯ " } else { "  " };
         Line::from(vec![
@@ -1406,6 +1412,12 @@ fn draw_near_details(f: &mut Frame, app: &App, n: &diskwise_core::dupes::NearFol
                 if n.contained {
                     format!(
                         "Everything in the second is also in the first ({})",
+                        human_bytes(n.same_bytes)
+                    )
+                } else if n.overlap {
+                    format!(
+                        "{} files ({}) are in both: store once or keep, never the Trash",
+                        n.same_files,
                         human_bytes(n.same_bytes)
                     )
                 } else {
@@ -1553,17 +1565,25 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             ("?", "help"),
             ("q", "quit"),
         ]),
-        Tab::Duplicates => key_hints(&[
-            ("↑↓", "group"),
-            ("←→", "copy"),
-            ("space", "change"),
-            ("p", "keep this"),
-            ("i", "intentional"),
-            ("m", "remembered"),
-            ("d", "do it"),
-            ("⏎", "show"),
-            ("?", "help"),
-        ]),
+        Tab::Duplicates => {
+            let marked = app.dupe_marked.len();
+            let do_label = if marked > 0 {
+                format!("do {marked} marked")
+            } else {
+                "do it".to_string()
+            };
+            key_hints(&[
+                ("↑↓", "group"),
+                ("←→", "copy"),
+                ("space", "change"),
+                ("x", "mark"),
+                ("f", "mark similar"),
+                ("p", "keep this"),
+                ("i", "intentional"),
+                ("d", &do_label),
+                ("?", "help"),
+            ])
+        }
         Tab::Settings => key_hints(&[
             ("↑↓", "move"),
             ("←→ space", "change"),
@@ -1634,7 +1654,15 @@ fn draw_modal(f: &mut Frame, modal: &Modal) {
                         "keep this copy instead (and maybe always prefer its folder)",
                     ),
                     row("i", "mark a folder's duplicates as intentional"),
-                    row("d", "do what's chosen for the group (asks first)"),
+                    row("x", "mark a group (a: mark or clear all)"),
+                    row(
+                        "f",
+                        "mark every group with copies in the same folders as this one",
+                    ),
+                    row(
+                        "d",
+                        "do what's chosen for the marked groups, or this one (asks first)",
+                    ),
                     row("m", "what's remembered (x forgets a choice)"),
                     Line::from(""),
                     Line::from(Span::styled("Over time", Style::new().bold())),
@@ -1708,10 +1736,32 @@ fn draw_modal(f: &mut Frame, modal: &Modal) {
                 th().caution,
             )
         }
-        Modal::ConfirmDupes { plan, warning } => {
+        Modal::ConfirmDupes {
+            plan,
+            groups,
+            warning,
+        } => {
             let total: u64 = plan.iter().map(|p| p.bytes).sum();
             let mut lines = Vec::new();
-            if let Some(first) = plan.first() {
+            if *groups > 1 {
+                let count = |how| plan.iter().filter(|p| p.how == how).count();
+                let (trash, store) = (
+                    count(diskwise_core::dupes::act::How::Trash),
+                    count(diskwise_core::dupes::act::How::StoreOnce),
+                );
+                let parts: Vec<String> = [(trash, "to the Trash"), (store, "stored once")]
+                    .iter()
+                    .filter(|(n, _)| *n > 0)
+                    .map(|(n, what)| format!("{n} {what}"))
+                    .collect();
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "{groups} groups: {}. The first copy of each stays.",
+                        parts.join(", ")
+                    ),
+                    Style::new().bold(),
+                )));
+            } else if let Some(first) = plan.first() {
                 lines.push(Line::from(vec![
                     Span::styled(format!("{:>11}  ", "keep"), accent().bold()),
                     Span::raw(tilde(&first.target.keeper)),
@@ -2055,6 +2105,28 @@ mod tests {
             app.dupe_sel = i;
             app.copy_sel = 1;
             show("dupes-near", &app);
+        }
+        if let Some(i) = app
+            .dupe_groups
+            .iter()
+            .position(|g| g.near.as_ref().is_some_and(|n| n.overlap))
+        {
+            app.dupe_sel = i;
+            app.copy_sel = 0;
+            show("dupes-overlap", &app);
+        }
+        // Marked groups, and the confirmation for them (only drawn: a saved
+        // scan is never acted on).
+        if let Some(i) = app.dupe_groups.iter().position(|g| !g.folder) {
+            app.dupe_sel = i;
+            app.mark_similar();
+            show("dupes-marked", &app);
+            app.live = true;
+            app.request_dupe_actions();
+            show("dupes-marked-confirm", &app);
+            app.live = false;
+            app.modal = None;
+            app.dupe_marked.clear();
         }
         app.refresh_overtime();
         app.tab = Tab::Suggestions;
