@@ -47,6 +47,11 @@ pub struct Entry {
     /// before they were kept: then they're guessed from the tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<Vec<String>>,
+    /// Clones were counted once (APFS). Older macOS entries counted each in
+    /// full, so they aren't compared with newer ones: Chrome alone keeps
+    /// hundreds of clones of itself, which would read as hundreds of GB.
+    #[serde(default)]
+    pub clones_once: bool,
 }
 
 fn yes() -> bool {
@@ -141,6 +146,8 @@ impl Kind {
         e.root == self.root
             && e.min_node_size == self.min_node_size
             && e.one_filesystem == self.one_filesystem
+            // Only macOS scans count clones once (Linux can't tell them).
+            && (e.clones_once || e.os != "macos")
     }
 }
 
@@ -162,6 +169,7 @@ pub fn save_keeping(dir: &Path, snap: &Snapshot, keep: usize) -> std::io::Result
         one_filesystem: snap.one_filesystem,
         tree: snap.tree.clone(),
         unreadable: Some(snap.errors.unreadable.clone()),
+        clones_once: true,
     };
     let kind = Kind::of(snap);
     let tag = kind.tag();
@@ -693,6 +701,7 @@ mod tests {
             one_filesystem: true,
             tree: s.tree.clone(),
             unreadable: Some(s.errors.unreadable.clone()),
+            clones_once: true,
         }
     }
 
@@ -884,12 +893,23 @@ mod tests {
         )
         .0;
         println!("{}", crate::overtime::growth_line(&g, DEFAULT_MIN_CHANGE));
-        println!("{:?}", crate::overtime::readable_note(&g, DEFAULT_MIN_CHANGE));
+        println!(
+            "{:?}",
+            crate::overtime::readable_note(&g, DEFAULT_MIN_CHANGE)
+        );
         for c in g.grew.iter().take(8) {
-            println!("grew {:>8} {}", crate::human_bytes(c.delta() as u64), c.path);
+            println!(
+                "grew {:>8} {}",
+                crate::human_bytes(c.delta() as u64),
+                c.path
+            );
         }
         for c in g.shrank.iter().take(5) {
-            println!("freed {:>8} {}", crate::human_bytes(c.delta().unsigned_abs()), c.path);
+            println!(
+                "freed {:>8} {}",
+                crate::human_bytes(c.delta().unsigned_abs()),
+                c.path
+            );
         }
     }
 

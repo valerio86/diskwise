@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, Metadata};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -12,6 +12,9 @@ use crate::dupes;
 use crate::model::{ErrorSummary, LargeFile, LinkInfo, Node, NodeKind};
 
 const MAX_ERROR_SAMPLES: usize = 50;
+/// Files this big or bigger are checked for clones (APFS): they hold almost
+/// all the space clones share, at a twentieth of the calls of checking all.
+const CLONE_MIN: u64 = 1 << 20;
 /// Most unreadable folders noted by path (growth comparisons use them).
 const MAX_UNREADABLE: usize = 20_000;
 
@@ -55,6 +58,11 @@ struct Ctx {
     error_samples: Mutex<Vec<String>>,
     /// Display paths of what couldn't be read.
     unreadable: Mutex<Vec<String>>,
+    /// The volume can hold clones (APFS): big files are checked for them.
+    clones: bool,
+    /// Files sharing blocks with a clone: clone id → (display path, bytes
+    /// shared), counted once after the scan.
+    shared: Mutex<HashMap<u64, Vec<(String, u64)>>>,
     skipped_mounts: Mutex<Vec<String>>,
     protection: Protection,
     large_files: Mutex<Vec<LargeFile>>,
@@ -123,6 +131,8 @@ pub fn scan(root: &Path, opts: ScanOptions) -> std::io::Result<ScanOutput> {
         error_count: AtomicU64::new(0),
         error_samples: Mutex::new(Vec::new()),
         unreadable: Mutex::new(Vec::new()),
+        clones: crate::platform::can_clone(root),
+        shared: Mutex::new(HashMap::new()),
         skipped_mounts: Mutex::new(Vec::new()),
         protection: Protection::for_platform(crate::platform::CURRENT),
         large_files: Mutex::new(Vec::new()),
@@ -132,13 +142,19 @@ pub fn scan(root: &Path, opts: ScanOptions) -> std::io::Result<ScanOutput> {
     let display = crate::platform::CURRENT.display_path(&root.display().to_string());
     let collect =
         ctx.opts.large_file_min.is_some() && dupes::collect_at_root(&display, &ctx.protection);
-    let tree = scan_dir(
+    let mut tree = scan_dir(
         root,
         root.display().to_string(),
         &meta,
         &ctx,
         &display,
         collect,
+    );
+    count_clones_once(
+        &mut tree,
+        &display,
+        std::mem::take(&mut *ctx.shared.lock().unwrap()),
+        ctx.opts.min_node_size,
     );
     let errors = ErrorSummary {
         count: ctx.error_count.load(Ordering::Relaxed),
@@ -287,9 +303,26 @@ fn scan_dir(
             0
         };
         file.files = 1;
+        // A clone shares its blocks: only the first of a family seen counts
+        // them as it goes (the tree is settled after the scan).
+        let mut counted = file.allocated;
+        if ctx.clones
+            && child_meta.is_file()
+            && file.allocated >= CLONE_MIN
+            && let Some((private, id)) = crate::platform::clone_info(&child_path)
+            && private < file.allocated
+            && id != 0
+        {
+            let mut shared = ctx.shared.lock().unwrap();
+            let family = shared.entry(id).or_default();
+            if !family.is_empty() {
+                counted = private;
+            }
+            family.push((join(display, &file.name), file.allocated - private));
+        }
         if let Some(p) = &ctx.opts.progress {
             p.files.fetch_add(1, Ordering::Relaxed);
-            p.bytes.fetch_add(file.allocated, Ordering::Relaxed);
+            p.bytes.fetch_add(counted, Ordering::Relaxed);
         }
         file.newest_mtime = child_meta.mtime();
         file.lossy_name = lossy;
@@ -363,6 +396,74 @@ fn join(dir: &str, name: &str) -> String {
     }
 }
 
+/// Count what clones share once: in each family of clones seen (same clone
+/// id), the first by path keeps the shared bytes, the others only what's
+/// their own. By path, not by what the scan met first, so each scan puts the
+/// bytes in the same place. A clone whose family is elsewhere counts in full.
+fn count_clones_once(
+    tree: &mut Node,
+    root: &str,
+    shared: HashMap<u64, Vec<(String, u64)>>,
+    min: u64,
+) {
+    for (_, mut family) in shared {
+        if family.len() < 2 {
+            continue;
+        }
+        family.sort();
+        for (path, bytes) in &family[1..] {
+            let rel = path.strip_prefix(root).unwrap_or(path);
+            let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+            take_back(tree, &parts, *bytes, min);
+        }
+    }
+}
+
+/// Take `bytes` off the item at `parts` below `node` and everything holding
+/// it; what falls under `min` is folded into "(smaller items)", as the scan
+/// would have.
+fn take_back(node: &mut Node, parts: &[&str], bytes: u64, min: u64) {
+    node.allocated = node.allocated.saturating_sub(bytes);
+    let Some((first, rest)) = parts.split_first() else {
+        return;
+    };
+    let at = node
+        .children
+        .iter()
+        .position(|c| c.name == *first && matches!(c.kind, NodeKind::Dir | NodeKind::File));
+    match at {
+        Some(i) => {
+            take_back(&mut node.children[i], rest, bytes, min);
+            if node.children[i].allocated < min {
+                let child = node.children.remove(i);
+                let mut folded = match node.children.iter().position(|c| c.kind == NodeKind::Rest) {
+                    Some(r) => node.children.remove(r),
+                    None => Node::new("(smaller items)".to_string(), NodeKind::Rest),
+                };
+                folded.allocated += child.allocated;
+                folded.logical += child.logical;
+                folded.files += child.files;
+                if child.kind == NodeKind::Dir {
+                    folded.dirs += 1 + child.dirs;
+                }
+                folded.newest_mtime = folded.newest_mtime.max(child.newest_mtime);
+                // Leftovers are only listed beside bigger items.
+                if !node.children.is_empty() {
+                    node.children.push(folded);
+                }
+            }
+        }
+        // Folded already: it's in the leftovers.
+        None => {
+            if let Some(r) = node.children.iter_mut().find(|c| c.kind == NodeKind::Rest) {
+                r.allocated = r.allocated.saturating_sub(bytes);
+            }
+        }
+    }
+    node.children
+        .sort_by_key(|c| std::cmp::Reverse(c.allocated));
+}
+
 /// Add `child`'s totals to `parent`, keeping it as a listed child only if it is big enough.
 fn place(parent: &mut Node, rest: &mut Node, child: Node, min: u64) {
     parent.allocated += child.allocated;
@@ -420,6 +521,49 @@ mod tests {
             "{:?}",
             errors.unreadable
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn clones_are_counted_once() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("clones-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("copies")).unwrap();
+        if !crate::platform::can_clone(&dir) {
+            fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        let mb = 1024 * 1024;
+        let bytes: Vec<u8> = (0..3 * mb).map(|i| (i * 7 % 251) as u8).collect();
+        fs::write(dir.join("a.bin"), &bytes).unwrap();
+        crate::platform::clone_file(&dir.join("a.bin"), &dir.join("copies/b.bin")).unwrap();
+        crate::platform::clone_file(&dir.join("a.bin"), &dir.join("copies/c.bin")).unwrap();
+        fs::write(dir.join("copies/own.bin"), &bytes).unwrap();
+        let opts = ScanOptions {
+            min_node_size: mb as u64,
+            ..Default::default()
+        };
+        let ScanOutput { tree, .. } = scan(&dir, opts).unwrap();
+        let size = |name: &str| {
+            tree.children
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.allocated)
+        };
+        // The first by path keeps what the clones share; the clones fold away.
+        assert!(size("a.bin").unwrap() >= 3 * mb as u64);
+        let copies = tree.children.iter().find(|c| c.name == "copies").unwrap();
+        let names: Vec<&str> = copies
+            .children
+            .iter()
+            .filter(|c| c.kind != NodeKind::Rest)
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(names, ["own.bin"]);
+        assert!(tree.allocated < 7 * mb as u64, "{}", tree.allocated);
+        assert!(tree.allocated >= 6 * mb as u64, "{}", tree.allocated);
         fs::remove_dir_all(&dir).unwrap();
     }
 

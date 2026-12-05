@@ -123,16 +123,26 @@ readable once, then not. Now:
 - Ignored test `history::compare_saved_scans` (OLD=… NEW=…) compares two
   saved scans by eye. 28→29 Nov home: +6.8 GB, 23.4 GB not counted.
 
-**Not done yet: APFS clones counted in full.** Whole-disk scans of the
-user's Mac say ~820 GB on a 228 GB disk (171 GB used): Chrome keeps ~280
+**Also on main: APFS clones counted once.** The user still saw 600+ GB of
+growth (and a scan pop-up counting past the disk's size): Chrome's ~280
 clones of itself in `/private/var/folders/…/com.google.Chrome.code_sign_clone/`
-(2.4 GB each, all shared). Measured (2026-12-05): `ATTR_CMNEXT_PRIVATESIZE`
-for files ≥ 1 MB = 48k getattrlist calls on the Data volume (vs 968k for every
-file), finds 646 of 678 GB shared, no clear cost in scan time (7.2 s either
-way; noisy). Plan: one getattrlist per file ≥ 1 MB for private size + clone id
-(`ATTR_CMNEXT_CLONEID`: same id = pure clones), count shared bytes once per
-clone id like hard links. Partial clones (changed after cloning) get a new
-id: still overcounted.
+(2.4 GB each, all shared). Whole-disk scan was ~820 GB on a 228 GB disk.
+- `platform::clone_info` (macOS getattrlist: `ATTR_CMNEXT_PRIVATESIZE` +
+  `ATTR_CMNEXT_CLONEID`; Linux: None). The scan checks regular files ≥ 1 MB
+  (`CLONE_MIN`) on APFS (`can_clone(root)`): 48k calls on the Data volume,
+  no measurable cost (7.0 s either way).
+- Files with private < allocated are grouped by clone id; after the scan,
+  `count_clones_once` leaves the shared bytes with the first path of each
+  family (deterministic, so growth doesn't wander between scans) and
+  `take_back` subtracts them from the others and their ancestors, folding
+  what falls under the minimum. Progress counts only private bytes after a
+  family's first file.
+- Result: 182 GB on the user's Data volume (df: 172 GB used).
+- `Entry::clones_once` (true for new saves): macOS entries without it aren't
+  compared (`Kind::matches`), or every clone would read as freed. History
+  restarts once on macOS.
+- Still overcounted: partial clones (changed after cloning get a new id),
+  clone files under 1 MB.
 
 **v0.2.5 (2026-12-04): marking several duplicate
 groups, and "share a lot of files" pairs.** The user had ~40 near-identical

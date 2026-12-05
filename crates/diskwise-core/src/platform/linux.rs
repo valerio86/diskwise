@@ -58,6 +58,11 @@ pub(crate) fn set_download_urls(path: &Path, urls: &[&str]) -> bool {
         .all(|(attr, url)| xattr::set(path, attr, url.as_bytes()).is_ok())
 }
 
+/// Clone ids: Linux has none to read, so clones are counted in full.
+pub(crate) fn clone_info(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
 /// Bytes of a file that no other file shares. Linux reports shared extents
 /// (reflinks on btrfs/XFS) but not how much of a file they cover, so a file with
 /// any counts as `Some(0)`: an underestimate, never an overestimate. `None` if

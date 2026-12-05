@@ -418,8 +418,13 @@ Other filesystems mounted inside the scan root are not entered (use
   the gap between the Data volume's usage and the scan total is reported
   explicitly; on Linux, nearly full filesystems get a finding of their own.
 
-Known limitation: the scan counts APFS clones (copy-on-write copies) at full
-size. Duplicates know better: there, clones count as nothing.
+- **APFS clones are counted once** (macOS): files of 1 MB or more are checked
+  for clones (copy-on-write copies, such as Finder's Duplicate, or the
+  hundreds Chrome keeps of itself in `/private/var/folders`), and a family
+  of pure clones counts its shared storage once, under the first by path.
+  Clones changed since they were made, and smaller files, still count in
+  full. Growth isn't compared with macOS scans saved before diskwise did
+  this (0.2.6): history starts again from there.
 
 ## Settings
 

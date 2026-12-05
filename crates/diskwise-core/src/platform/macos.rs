@@ -149,6 +149,42 @@ pub(crate) fn private_size(path: &Path) -> Option<u64> {
     (rc == 0 && returned & libc::ATTR_CMNEXT_PRIVATESIZE != 0 && size >= 0).then_some(size as u64)
 }
 
+/// A file's private size (as `private_size`) and APFS clone id, in one call:
+/// pure clones of each other share the id. `None` if the filesystem doesn't
+/// say both.
+pub(crate) fn clone_info(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut req: libc::attrlist = unsafe { std::mem::zeroed() };
+    req.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+    req.commonattr = libc::ATTR_CMN_RETURNED_ATTRS;
+    req.forkattr = libc::ATTR_CMNEXT_PRIVATESIZE | libc::ATTR_CMNEXT_CLONEID;
+
+    // Attributes come back in the order of their bits: private size, then
+    // clone id.
+    #[repr(C, packed(4))]
+    struct Reply {
+        length: u32,
+        returned: libc::attribute_set_t,
+        private_size: libc::off_t,
+        clone_id: u64,
+    }
+    let mut reply: Reply = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::getattrlist(
+            c_path.as_ptr(),
+            (&mut req as *mut libc::attrlist).cast(),
+            (&mut reply as *mut Reply).cast(),
+            std::mem::size_of::<Reply>(),
+            libc::FSOPT_NOFOLLOW | libc::FSOPT_ATTR_CMN_EXTENDED,
+        )
+    };
+    let returned = reply.returned.forkattr;
+    let want = libc::ATTR_CMNEXT_PRIVATESIZE | libc::ATTR_CMNEXT_CLONEID;
+    let (size, id) = (reply.private_size, reply.clone_id);
+    (rc == 0 && returned & want == want && size >= 0).then_some((size as u64, id))
+}
+
 /// Where diskwise keeps caches: ~/Library/Caches/diskwise.
 pub(crate) fn cache_dir() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME")?;
