@@ -78,7 +78,7 @@ diskwise-cli --target <t>` then `dev/package-cli.sh <t>` → `dist/`; the app
 as in the v0.2.3 note), then `gh release create` with the run's other
 artifacts.
 
-**On main since v0.2.4 (2026-12-04, unreleased): marking several duplicate
+**v0.2.5 (2026-12-04): marking several duplicate
 groups, and "share a lot of files" pairs.** The user had ~40 near-identical
 wallpaper rows and asked to do many at once; their folders (`~/Pictures/2017-wallpapers`,
 `~/google-drive/Wallpapers/DV trip`…) are overlapping picks from the same
