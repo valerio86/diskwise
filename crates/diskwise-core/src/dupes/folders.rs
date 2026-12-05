@@ -138,20 +138,38 @@ const NEAR_TOTAL_HASH: u64 = 8 << 30;
 
 /// Hashes worked out while comparing near pairs, shared across pairs (folders
 /// nest, so the same files come up again), with what's left of the budget.
-struct NearHashes {
+struct NearHashes<'c> {
     hashes: HashMap<PathBuf, Option<String>>,
     budget: u64,
     read: u64,
+    /// The hash cache across runs (none when comparing right before acting,
+    /// which always reads the files again).
+    cache: Option<&'c mut super::HashCache>,
 }
 
-impl NearHashes {
-    fn get(&mut self, path: &Path, size: u64) -> Option<String> {
+impl NearHashes<'_> {
+    /// The hash of the file at `path` (display path `display`).
+    fn get(&mut self, display: &str, path: &Path, size: u64) -> Option<String> {
         if let Some(h) = self.hashes.get(path) {
             return h.clone();
+        }
+        let meta = std::fs::symlink_metadata(path).ok();
+        let stamp = meta.as_ref().map(|m| (m.len(), m.mtime(), m.ino()));
+        if let (Some(cache), Some((len, mtime, ino))) = (self.cache.as_deref(), stamp)
+            && let Some(h) = cache.get_stamp(display, len, mtime, ino)
+        {
+            let h = Some(h.to_string());
+            self.hashes.insert(path.to_path_buf(), h.clone());
+            return h;
         }
         let h = full_hash(path).ok();
         self.read += size;
         self.budget = self.budget.saturating_sub(size);
+        if let (Some(cache), Some(h), Some((len, mtime, ino))) =
+            (self.cache.as_deref_mut(), &h, stamp)
+        {
+            cache.insert_stamp(display.to_string(), len, mtime, ino, path, h);
+        }
         self.hashes.insert(path.to_path_buf(), h.clone());
         h
     }
@@ -192,6 +210,7 @@ pub(super) fn find(
     by_hash: &HashMap<String, Vec<Live>>,
     ctx: &Ctx,
     protection: &Protection,
+    cache: &mut super::HashCache,
 ) -> Found {
     let root = snap.display_root();
     let known: HashMap<&str, &str> = by_hash
@@ -213,6 +232,15 @@ pub(super) fn find(
             }
         }
     }
+
+    // A folder whose files were sorted into several folders elsewhere (a
+    // download spread over subfolders of a tidy folder): compared with the
+    // closest folder that holds a copy of each of them.
+    candidates.extend(spread(by_hash, &root, protection));
+    // Folders of small files (none of 1 MB or more, so nothing above finds
+    // them): leads from file sizes alone, compared like the others.
+    let leads = small_file_leads(snap, &root, protection);
+    candidates.extend(leads.keys().cloned());
 
     // Shallowest first, so a copied folder is verified before its subfolders
     // (which then needn't be).
@@ -350,7 +378,15 @@ pub(super) fn find(
                 .map(move |l| (l.file.path.as_str(), h.as_str(), l.file.size))
         })
         .collect();
-    let (near, near_read) = find_near(snap, differing, &known, &sizes, &extras, ctx);
+    // (A lead from small files' sizes brings its own estimate.)
+    let differing = differing
+        .into_iter()
+        .map(|(a, b)| {
+            let lead = leads.get(&(a.clone(), b.clone())).copied().unwrap_or(0);
+            (a, b, lead)
+        })
+        .collect();
+    let (near, near_read) = find_near(snap, differing, &known, &sizes, &extras, cache, ctx);
     Found {
         groups: out,
         kept: kept_out,
@@ -364,10 +400,11 @@ pub(super) fn find(
 /// with each folder in one pair only (its strongest).
 fn find_near(
     snap: &Snapshot,
-    pairs: Vec<(String, String)>,
+    pairs: Vec<(String, String, u64)>,
     known: &HashMap<&str, &str>,
     dupes: &[(&str, &str, u64)],
     covered: &[String],
+    cache: &mut super::HashCache,
     ctx: &Ctx,
 ) -> (Vec<NearFolders>, u64) {
     let prefs = ctx.prefs;
@@ -389,7 +426,7 @@ fn find_near(
     };
     let mut scored: Vec<(usize, u64, String, String)> = pairs
         .into_iter()
-        .filter_map(|(a, b)| {
+        .filter_map(|(a, b, lead)| {
             if covered.iter().any(|c| under(&a, c) || under(&b, c)) {
                 return None;
             }
@@ -408,7 +445,8 @@ fn find_near(
             // Worth a full comparison only if at least half of the smaller
             // side (or enough to share a lot of files) is already known to be
             // on both.
-            let est = estimate(&a, &b);
+            // (A lead from small files' sizes brings its own estimate.)
+            let est = estimate(&a, &b).max(lead);
             (est * 2 >= lo || est >= OVERLAP_MIN_BYTES)
                 .then(|| (depth(&a).min(depth(&b)), est, a, b))
         })
@@ -421,6 +459,7 @@ fn find_near(
         hashes: HashMap::new(),
         budget: NEAR_TOTAL_HASH,
         read: 0,
+        cache: Some(cache),
     };
     // Two passes: copies that drifted and partial copies first, then folders
     // that only share a lot of files, among what's left. A broad pair above
@@ -428,13 +467,11 @@ fn find_near(
     let mut compared: HashMap<(String, String), Option<NearFolders>> = HashMap::new();
     for overlaps in [false, true] {
         for (_, _, a, b) in &scored {
-            // Each folder in one pair only, with nothing reported above or
-            // below it either.
-            let taken = out.iter().any(|n| {
-                [&n.a, &n.b]
-                    .iter()
-                    .any(|f| under(a, f) || under(b, f) || under(f, a) || under(f, b))
-            });
+            // A copy (the side that changes) is in one pair only, with
+            // nothing reported above or below it; a kept folder may be what
+            // several copies are compared with.
+            let near = |x: &str, f: &str| under(x, f) || under(f, x);
+            let taken = out.iter().any(|n| near(a, &n.b) || near(b, &n.b));
             // Folders the user keeps as they are (or marked intentional) aren't news.
             if taken || prefs.is_kept(a) || prefs.is_kept(b) {
                 continue;
@@ -450,6 +487,11 @@ fn find_near(
             let Some(n) = compared.get(&key).and_then(Option::as_ref) else {
                 continue;
             };
+            // Now that the copy side is known: it can't be (around) a folder
+            // another pair keeps.
+            if out.iter().any(|o| near(&n.b, &o.a)) {
+                continue;
+            }
             let wanted = if overlaps {
                 n.overlap
             } else {
@@ -529,10 +571,18 @@ fn with_action(snap: &Snapshot, mut n: NearFolders, ctx: &Ctx) -> NearFolders {
         n.reclaimable = 0;
         n.copies[1].frees = 0;
     }
+    // A download folder whose every file is already in a folder kept
+    // elsewhere: the Trash, as for a single file left in Downloads.
+    let stray_download = n.contained
+        && n.reclaimable > 0
+        && super::in_downloads(&n.b, ctx.home_base)
+        && !super::in_downloads(&n.a, ctx.home_base);
     n.copies[1].action = Some(if n.reclaimable == 0 && !n.contained {
         Action::Nothing
     } else if synced {
         Action::Review
+    } else if stray_download {
+        Action::Trash
     } else if super::can_store_once(&n.copies[0], &n.copies[1]) {
         Action::StoreOnce
     } else {
@@ -547,6 +597,7 @@ pub(super) fn compare_now(snap: &Snapshot, a: &str, b: &str) -> Option<NearFolde
         hashes: HashMap::new(),
         budget: u64::MAX,
         read: 0,
+        cache: None,
     };
     let n = compare(snap, a, b, &HashMap::new(), &mut hashes)?;
     // Keep the caller's orientation (compare may put the other side first).
@@ -622,7 +673,7 @@ fn compare(
             let display = format!("{side}/{}", f.0);
             let h = match known.get(display.as_str()) {
                 Some(h) => h.to_string(),
-                None => hashes.get(&f.2, f.1)?,
+                None => hashes.get(&display, &f.2, f.1)?,
             };
             Some((f.1, h))
         };
@@ -765,6 +816,193 @@ fn compare(
     } else {
         n
     })
+}
+
+/// Files at least this big count for small-file leads (smaller ones collide
+/// on size by chance too often to say anything).
+const LEAD_MIN_FILE: u64 = 50 << 10;
+/// A folder needs this many such files to be a lead.
+const LEAD_MIN_FILES: usize = 10;
+/// Share (per thousand) of a folder's bytes whose sizes must turn up in one
+/// other folder.
+const LEAD_PERMILLE: u64 = 900;
+/// Give up on leads past this many entries (a huge server share): the scan
+/// already did the heavy walking, this is a second one.
+const LEAD_MAX_ENTRIES: usize = 2_000_000;
+
+/// Pairs (sorted, with the bytes the sizes suggest are shared) of a folder of
+/// your own and the deepest folder elsewhere holding files of the same sizes
+/// for at least 90% of its bytes. File metadata only: nothing is read. The
+/// comparison that follows decides.
+fn small_file_leads(
+    snap: &Snapshot,
+    root: &str,
+    protection: &Protection,
+) -> HashMap<(String, String), u64> {
+    // Folder (display path) → sizes of its files of LEAD_MIN_FILE or more.
+    let mut sizes_in: HashMap<String, Vec<u64>> = HashMap::new();
+    let mut entries = 0usize;
+    let mut stack: Vec<(String, bool)> =
+        vec![(root.to_string(), super::collect_at_root(root, protection))];
+    while let Some((dir, collects)) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(snap.real_path(&dir)) else {
+            continue;
+        };
+        let mut sizes = Vec::new();
+        let mut below = Vec::new();
+        let mut cache_dir = false;
+        for entry in read.flatten() {
+            entries += 1;
+            if entries > LEAD_MAX_ENTRIES {
+                return HashMap::new();
+            }
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name == "CACHEDIR.TAG" {
+                // Build output or a cache (cargo's target/, …): skipped.
+                cache_dir = true;
+                break;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue; // (doesn't follow links)
+            };
+            let child = if dir == "/" {
+                format!("/{name}")
+            } else {
+                format!("{dir}/{name}")
+            };
+            if meta.is_dir() {
+                if protection.reason(&child).is_some() && !protection.is_home(&child) {
+                    continue;
+                }
+                let c = super::collect_in(collects, &dir, &name, &child, protection);
+                // Folders not collected are still walked when they may hold
+                // homes (`/Users`), never otherwise.
+                if c || protection.contains_homes(&child) {
+                    below.push((child, c));
+                }
+            } else if collects && meta.is_file() && meta.len() >= LEAD_MIN_FILE {
+                sizes.push(meta.len());
+            }
+        }
+        if cache_dir {
+            continue;
+        }
+        stack.extend(below);
+        if !sizes.is_empty() {
+            sizes_in.insert(dir, sizes);
+        }
+    }
+    let mut holders: HashMap<u64, Vec<&str>> = HashMap::new();
+    for (dir, sizes) in &sizes_in {
+        for s in sizes {
+            holders.entry(*s).or_default().push(dir);
+        }
+    }
+    let mut out = HashMap::new();
+    for (dir, sizes) in &sizes_in {
+        let total: u64 = sizes.iter().sum();
+        if sizes.len() < LEAD_MIN_FILES || total < NEAR_MIN_SIZE {
+            continue;
+        }
+        // Bytes of this folder whose size turns up under each other folder
+        // (counted once per folder above a holder).
+        let mut found: HashMap<&str, u64> = HashMap::new();
+        for s in sizes {
+            let mut seen: HashSet<&str> = HashSet::new();
+            for h in &holders[s] {
+                if *h == dir.as_str() || inside(h, dir) {
+                    continue;
+                }
+                let above = std::iter::successors(Some(*h), |a| a.rsplit_once('/').map(|(d, _)| d))
+                    .take_while(|a| !a.is_empty() && (*a == root || inside(a, root)));
+                for a in above {
+                    if inside(dir, a) {
+                        break; // around this folder: no use
+                    }
+                    if seen.insert(a) {
+                        *found.entry(a).or_default() += s;
+                    }
+                }
+            }
+        }
+        let best = found
+            .into_iter()
+            .filter(|(a, b)| b * 1000 >= total * LEAD_PERMILLE && !protection.is_home(a))
+            .filter(|(a, _)| protection.reason(a).is_none())
+            .max_by_key(|(a, b)| (depth(a), *b));
+        if let Some((a, bytes)) = best {
+            let key = ordered(a, dir);
+            let e = out.entry(key).or_insert(0);
+            *e = (*e).max(bytes);
+        }
+    }
+    out
+}
+
+/// For each folder whose duplicated files have their copies in more than one
+/// other folder: the deepest folder that holds a copy of every one of them
+/// (not around or inside the folder itself, not a home folder or anything
+/// protected), as a pair to compare.
+fn spread(
+    by_hash: &HashMap<String, Vec<Live>>,
+    root: &str,
+    protection: &Protection,
+) -> Vec<(String, String)> {
+    let parent = |p: &str| p.rsplit_once('/').map(|(d, _)| d.to_string());
+    // Folder → for each duplicated file in it, the folders its copies are in.
+    let mut copies_of: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+    for lives in by_hash.values().filter(|ls| ls.len() > 1) {
+        for l in lives {
+            let Some(dir) = parent(&l.file.path) else {
+                continue;
+            };
+            let others: Vec<String> = lives
+                .iter()
+                .filter(|o| o.file.path != l.file.path)
+                .filter_map(|o| parent(&o.file.path))
+                .filter(|d| *d != dir && !inside(d, &dir) && !inside(&dir, d))
+                .collect();
+            if !others.is_empty() {
+                copies_of.entry(dir).or_default().push(others);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (dir, files) in copies_of {
+        let partners: HashSet<&String> = files.iter().flatten().collect();
+        if files.len() < 2 || partners.len() < 2 {
+            continue; // one folder elsewhere: the plain pairs cover it
+        }
+        // Candidates: every folder above a partner, deepest first.
+        let mut above: Vec<&str> = partners
+            .iter()
+            .flat_map(|p| {
+                std::iter::successors(Some(p.as_str()), |a| a.rsplit_once('/').map(|(d, _)| d))
+            })
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        above.sort_by_key(|a| std::cmp::Reverse(depth(a)));
+        let found = above.into_iter().find(|a| {
+            files
+                .iter()
+                .all(|copies| copies.iter().any(|c| c == a || inside(c, a)))
+        });
+        if let Some(a) = found
+            && a != dir
+            && !inside(a, &dir)
+            && !inside(&dir, a)
+            && inside(a, root)
+            && !protection.is_home(a)
+            && protection.reason(a).is_none()
+            && protection.reason(&dir).is_none()
+        {
+            out.push(ordered(a, &dir));
+        }
+    }
+    out
 }
 
 /// Step up from two identical files, recording each pair of folders whose
@@ -1247,6 +1485,87 @@ mod tests {
             r.near_folders,
             r.groups
         );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_download_sorted_into_subfolders_is_a_partial_copy() {
+        let d = dir("spread");
+        let big = |seed: u8| content(seed, 3 << 20);
+        // An export, later sorted into three subfolders of a tidy folder…
+        for i in 0..6u8 {
+            write(&d.join(format!("Downloads/Export/p{i}.jpg")), &big(100 + i));
+            let sub = ["Damage", "Dirt", "Work"][i as usize % 3];
+            write(
+                &d.join(format!("Documents/Case/Photos/{sub}/p{i}.jpg")),
+                &big(100 + i),
+            );
+        }
+        write(&d.join("Documents/Case/Photos/Work/more.jpg"), &big(120));
+        // …and a second, smaller copy of part of the same tidy folder.
+        for i in 0..4u8 {
+            write(&d.join(format!("Downloads/Case/p{i}.jpg")), &big(100 + i));
+        }
+        write(&d.join("Downloads/Case/own.txt"), b"only here");
+        let r = find_dupes(&scan(&d), None, None, &super::super::Prefs::default());
+        let pair = |b: &str| r.near_folders.iter().find(|n| n.b.ends_with(b));
+        let export = pair("/Downloads/Export").expect("the export as one pair");
+        assert!(export.contained, "{export:?}");
+        assert!(export.a.ends_with("/Documents/Case/Photos"), "{}", export.a);
+        assert_eq!(export.only_b_count, 0);
+        if !crate::platform::can_clone(&d) {
+            // Without clones (ext4 in CI) the second copy, which only shares
+            // files, can't free anything: not listed as a pair.
+            std::fs::remove_dir_all(&d).unwrap();
+            return;
+        }
+        // The same kept folder (or one around it) also serves the other copy.
+        let other = pair("/Downloads/Case").expect("the second copy too");
+        assert!(other.a.contains("/Documents/Case"), "{}", other.a);
+        // None of their files are listed again as file groups.
+        assert!(
+            r.groups
+                .iter()
+                .flat_map(|g| &g.copies)
+                .all(|c| !c.path.contains("/Downloads/")),
+            "{:?}",
+            r.groups
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_folder_of_small_files_is_found_by_their_sizes() {
+        let d = dir("small");
+        // Twelve photos under 1 MB (never duplicate candidates themselves),
+        // exported to Downloads and also filed with a few more.
+        let photo = |i: u8| content(150 + i, 900_000 + i as usize * 1000);
+        for i in 0..12u8 {
+            write(&d.join(format!("Downloads/Export/p{i}.jpg")), &photo(i));
+            write(&d.join(format!("Documents/Case/Comms/p{i}.jpg")), &photo(i));
+        }
+        for i in 12..15u8 {
+            write(&d.join(format!("Documents/Case/Comms/p{i}.jpg")), &photo(i));
+        }
+        // The same files in build output (a cache-tagged folder): ignored.
+        write(
+            &d.join("Tool/build/CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172789f06886806bc55",
+        );
+        for i in 0..12u8 {
+            write(&d.join(format!("Tool/build/out/p{i}.jpg")), &photo(i));
+        }
+        let r = find_dupes(&scan(&d), None, None, &super::super::Prefs::default());
+        assert_eq!(r.near_folders.len(), 1, "{:?}", r.near_folders);
+        let n = &r.near_folders[0];
+        assert!(n.contained, "{n:?}");
+        assert!(
+            n.a.ends_with("/Documents/Case/Comms") && n.b.ends_with("/Downloads/Export"),
+            "{} {}",
+            n.a,
+            n.b
+        );
+        assert_eq!((n.same_files, n.only_b_count), (12, 0));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

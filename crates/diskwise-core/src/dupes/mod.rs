@@ -474,7 +474,7 @@ pub fn find(
         synced: &snap.synced_roots,
         refs: Some((&ref_index, &protection)),
     };
-    let found = folders::find(snap, &by_hash, &ctx, &protection);
+    let found = folders::find(snap, &by_hash, &ctx, &protection, &mut cached);
     report.folders = found.groups;
     report.kept_folders = found.kept;
     report.near_folders = found.near;
@@ -1275,6 +1275,35 @@ impl HashCache {
     fn get_key(&self, key: &str, f: &LargeFile) -> Option<&str> {
         let e = self.entries.get(key)?;
         (e.size == f.size && e.mtime == f.mtime && e.ino == f.ino).then_some(e.hash.as_str())
+    }
+
+    /// An entry for a file known by its stamp (size, mtime, inode) only.
+    fn get_stamp(&self, key: &str, size: u64, mtime: i64, ino: u64) -> Option<&str> {
+        let e = self.entries.get(key)?;
+        (e.size == size && e.mtime == mtime && e.ino == ino).then_some(e.hash.as_str())
+    }
+
+    fn insert_stamp(
+        &mut self,
+        key: String,
+        size: u64,
+        mtime: i64,
+        ino: u64,
+        real: &Path,
+        hash: &str,
+    ) {
+        self.used.insert(key.clone());
+        self.entries.insert(
+            key,
+            CacheEntry {
+                size,
+                mtime,
+                ino,
+                hash: hash.to_string(),
+                real: real.display().to_string(),
+                seen: now(),
+            },
+        );
     }
 
     fn insert(&mut self, f: &LargeFile, real: &Path, hash: &str) {

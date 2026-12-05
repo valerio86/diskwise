@@ -78,6 +78,27 @@ diskwise-cli --target <t>` then `dev/package-cli.sh <t>` → `dist/`; the app
 as in the v0.2.3 note), then `gh release create` with the run's other
 artifacts.
 
+**On main since v0.2.5 (2026-12-05, unreleased): folders sorted elsewhere,
+small-file folders, Trash for stray download folders.** From the user's
+`Photos-001 (N)` exports in Downloads, sorted into `~/Documents/New FLC`
+subfolders. Agreed with the user:
+1. `folders::spread`: a folder whose duplicated files have copies in ≥ 2
+   other folders is also compared with the deepest folder holding a copy of
+   each (not a home, not around/inside it).
+2. In `find_near` only the *copy* side (`b`) is exclusive: a kept folder can
+   serve several pairs (`b` never overlaps any reported folder; `a` never
+   overlaps a reported `b`).
+3. `folders::small_file_leads`: metadata walk of own folders (same rules as
+   the scan's `collect_in`, skips any folder holding `CACHEDIR.TAG`; gives up
+   past 2M entries); a folder with ≥ 10 files ≥ 50 KB, ≥ 10 MB, whose bytes'
+   sizes are ≥ 90% under one other folder becomes a candidate pair. On the
+   user's home: walk 0.8 s (2.5 s before skipping cargo's target/), found all
+   four Comms exports (78 MB). Folder comparisons now use the persistent hash
+   cache (`HashCache::get_stamp`/`insert_stamp`; never when acting).
+4. `with_action`: a partial copy in Downloads whose keeper isn't → Trash
+   preselected (re-verified before acting).
+Total `dupes` on the user's home: ~3.9 s vs 3.2 s for v0.2.5, reading less.
+
 **v0.2.5 (2026-12-04): marking several duplicate
 groups, and "share a lot of files" pairs.** The user had ~40 near-identical
 wallpaper rows and asked to do many at once; their folders (`~/Pictures/2017-wallpapers`,

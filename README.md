@@ -204,7 +204,12 @@ and suggest which copy to keep (the one outside Downloads/Desktop, without
   picked from the same photos: at least 5 files and 20 MB, or half of the
   smaller folder) are listed too, as one row each, with what's only on each
   side. Folders that only share files are never sent to the Trash: their
-  shared files can be stored once.
+  shared files can be stored once. A download whose files were later sorted
+  into several folders is compared with the folder holding all of them, and
+  a download folder whose every file is already kept elsewhere is suggested
+  for the Trash, as a single file left in Downloads is. Folders of files under
+  1 MB are found too, from their files' sizes (build output tagged with
+  `CACHEDIR.TAG` is skipped), then compared byte for byte.
 - An **uncompressed copy of a `.gz`** (`scan.tif` holding exactly what
   `scan.tif.gz` does) counts as a copy. The name only says where to look: the
   decompressed contents must match.
