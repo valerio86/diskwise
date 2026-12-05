@@ -253,7 +253,10 @@ Information only: nothing here is moved or deleted.
   one per day, 60 at most. With daily snapshots (below), the app charts the
   change since the first scan and the biggest growers on one scale.
   `--days N` compares with a scan at least N days old; `--list` shows what's
-  saved.
+  saved. A folder one scan couldn't read and the other could (Full Disk
+  Access just granted, another user's folder) isn't counted as growth or as
+  space freed: it's listed apart, and the totals and charts count it as if
+  both scans had seen it.
 - **Older versions** (`diskwise versions [FOLDER]`): files of 1 MB or more
   whose names match once version markers are taken out: a version number
   (`v2`, `4.3.0.37`), a word (`final`, `draft`, `old`, `backup`, `copy`…), or

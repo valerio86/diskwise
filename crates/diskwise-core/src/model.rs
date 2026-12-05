@@ -67,6 +67,11 @@ pub struct ErrorSummary {
     pub count: u64,
     /// First few unreadable paths, for diagnosis (usually missing Full Disk Access).
     pub samples: Vec<String>,
+    /// Every folder that couldn't be read (display paths, sorted; at most
+    /// 20,000). A later scan that can read one mustn't take its contents for
+    /// growth. Empty in snapshots made before it was kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<String>,
 }
 
 /// Everything one scan produces; serialized as the snapshot JSON.

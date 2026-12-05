@@ -1625,6 +1625,7 @@ function renderOverTime() {
     h(
       "div",
       { class: "unreadable" },
+      o.unseen_note ? h("div", {}, o.unseen_note) : null,
       "Information only: nothing here is moved or deleted.",
       o.remembered
         ? h("div", {}, h("button", { type: "button", class: "link", onclick: showRemembered }, `${o.remembered} remembered ${o.remembered === 1 ? "choice" : "choices"}…`))

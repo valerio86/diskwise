@@ -900,6 +900,15 @@ fn draw_overtime(f: &mut Frame, app: &App, area: Rect) {
                         },
                         muted(),
                     ),
+                    Span::styled(
+                        diskwise_core::overtime::readable_short(
+                            t.unseen,
+                            diskwise_core::history::DEFAULT_MIN_CHANGE,
+                        )
+                        .map(|n| format!("  ({n})"))
+                        .unwrap_or_default(),
+                        muted(),
+                    ),
                 ]);
             }
             Section::Growth => (
@@ -909,16 +918,29 @@ fn draw_overtime(f: &mut Frame, app: &App, area: Rect) {
                         diskwise_core::overtime::short_date(g.since, g.now),
                         human_bytes(g.before),
                         human_bytes(g.after),
-                        signed(g.after as i64 - g.before as i64)
+                        signed(g.delta())
                     ),
                     None => "Growth".into(),
                 },
                 match &ot.growth {
                     None => {
                         " No earlier scan of this folder yet: the next scan will show what grew."
+                            .to_string()
                     }
-                    Some(g) if g.grew.is_empty() => " Nothing grew by 100 MB or more.",
-                    _ => "",
+                    Some(g) => {
+                        let mut s = if g.grew.is_empty() {
+                            " Nothing grew by 100 MB or more.".to_string()
+                        } else {
+                            String::new()
+                        };
+                        let net = g.now_readable_bytes as i64 - g.not_readable_bytes as i64;
+                        if let Some(n) =
+                            diskwise_core::overtime::readable_short(net, app.settings.min_change())
+                        {
+                            s.push_str(&format!("  ({n})"));
+                        }
+                        s
+                    }
                 },
             ),
             Section::Versions => (
@@ -927,7 +949,8 @@ fn draw_overtime(f: &mut Frame, app: &App, area: Rect) {
                     " None found."
                 } else {
                     ""
-                },
+                }
+                .to_string(),
             ),
             Section::Cold => (
                 format!(
@@ -939,7 +962,8 @@ fn draw_overtime(f: &mut Frame, app: &App, area: Rect) {
                     " Nothing big."
                 } else {
                     ""
-                },
+                }
+                .to_string(),
             ),
         };
         Line::from(vec![

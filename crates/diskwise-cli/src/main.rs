@@ -1074,7 +1074,7 @@ fn print_cold(r: &diskwise_core::cold::Report, years: f64, top: usize) {
 }
 
 fn print_growth(g: &diskwise_core::history::Growth, snap: &Snapshot) {
-    let delta = g.after as i64 - g.before as i64;
+    let delta = g.delta();
     let sign = |d: i64| {
         if d < 0 {
             format!("-{}", human_bytes(d.unsigned_abs()))
@@ -1120,6 +1120,33 @@ fn print_growth(g: &diskwise_core::history::Growth, snap: &Snapshot) {
     };
     section("Grew", &g.grew);
     section("Freed", &g.shrank);
+    // Access granted or lost isn't growth: say what was left out, and why.
+    let unseen = |title: &str, list: &[diskwise_core::history::Change], bytes: u64, now: bool| {
+        if bytes == 0 {
+            return;
+        }
+        println!("{title}: {}, not counted", human_bytes(bytes));
+        for c in list.iter().take(15) {
+            let size = if now { c.after } else { c.before };
+            println!("  {:>10}  {}/", human_bytes(size), tilde(&c.path));
+        }
+        if list.len() > 15 {
+            println!("  … and {} more.", list.len() - 15);
+        }
+        println!();
+    };
+    unseen(
+        "Couldn't be read in the earlier scan",
+        &g.now_readable,
+        g.now_readable_bytes,
+        true,
+    );
+    unseen(
+        "Couldn't be read this time (counted as it was)",
+        &g.not_readable,
+        g.not_readable_bytes,
+        false,
+    );
     if g.grew.is_empty() && g.shrank.is_empty() {
         println!("Nothing changed by more than the minimum (--min-change).");
     }

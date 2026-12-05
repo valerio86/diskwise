@@ -13,6 +13,8 @@ pub struct OverTimeView {
     pub ot: OverTime,
     /// Short lines for the Suggestions totals (the same wording as the TUI).
     pub growth_line: Option<String>,
+    /// What a scan couldn't read, left out of growth (see `overtime::unseen_note`).
+    pub unseen_note: Option<String>,
     pub versions_line: Option<String>,
     pub cold_line: Option<String>,
     /// Years for "unchanged for", as a number (1.5, 2…).
@@ -61,6 +63,7 @@ impl Session {
         let ot = self.ot.clone().unwrap_or_default();
         OverTimeView {
             growth_line: overtime::growth_summary(&ot, self.settings.min_change()),
+            unseen_note: overtime::unseen_note(&ot, self.settings.min_change()),
             versions_line: overtime::versions_line(&ot.versions),
             cold_line: overtime::cold_line(&ot.cold, ot.min_age_days),
             min_age_years: self.settings.cold.years,

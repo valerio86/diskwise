@@ -99,9 +99,15 @@ pub fn short_date(at: i64, now: i64) -> String {
 /// One line for the Suggestions totals.
 pub fn growth_line(g: &history::Growth, min_change: u64) -> String {
     let since = short_date(g.since, g.now);
-    let net = g.after as i64 - g.before as i64;
+    let net = g.delta();
     if net.unsigned_abs() < min_change && g.grew.is_empty() {
-        return format!("About the same size as on {since}.");
+        return match readable_short(
+            g.now_readable_bytes as i64 - g.not_readable_bytes as i64,
+            min_change,
+        ) {
+            Some(note) => format!("About the same size as on {since}; {note}."),
+            None => format!("About the same size as on {since}."),
+        };
     }
     let mut line = if net < 0 {
         format!("{} freed since {since}", human_bytes(net.unsigned_abs()))
@@ -116,8 +122,80 @@ pub fn growth_line(g: &history::Growth, min_change: u64) -> String {
             format!(", most of the growth in {path} ({delta})")
         });
     }
+    if let Some(note) = readable_short(
+        g.now_readable_bytes as i64 - g.not_readable_bytes as i64,
+        min_change,
+    ) {
+        line.push_str(&format!("; {note}"));
+    }
     line.push('.');
     line
+}
+
+/// The Over time note about folders a scan couldn't read: the folders by
+/// name since the earlier scan, else (with a trend) the amount over the period.
+pub fn unseen_note(ot: &OverTime, min_change: u64) -> Option<String> {
+    ot.growth
+        .as_ref()
+        .and_then(|g| readable_note(g, min_change))
+        .or_else(|| {
+            let short = readable_short(ot.trend.as_ref()?.unseen, min_change)?;
+            let mut c = short.chars();
+            Some(format!("{}{}.", c.next()?.to_uppercase(), c.as_str()))
+        })
+}
+
+/// In short, what one of the scans couldn't read (`net`: what the later one
+/// could read and the earlier couldn't, less the other way round), when
+/// it's enough to matter.
+pub fn readable_short(net: i64, min_change: u64) -> Option<String> {
+    (net.unsigned_abs() >= min_change.max(1)).then(|| {
+        if net > 0 {
+            format!(
+                "not counting {} diskwise couldn't read before",
+                human_bytes(net as u64)
+            )
+        } else {
+            format!(
+                "not counting {} diskwise couldn't read this time",
+                human_bytes(net.unsigned_abs())
+            )
+        }
+    })
+}
+
+/// What one of the two scans couldn't read, when it's enough to matter: it
+/// isn't counted as growth or freed space.
+pub fn readable_note(g: &history::Growth, min_change: u64) -> Option<String> {
+    let min = min_change.max(1);
+    fn which(v: &[history::Change]) -> String {
+        match v {
+            [] => "folders".into(),
+            [one] => tilde(&one.path),
+            [one, rest @ ..] => format!(
+                "{} and {} more folder{}",
+                tilde(&one.path),
+                rest.len(),
+                if rest.len() == 1 { "" } else { "s" }
+            ),
+        }
+    }
+    let mut parts = Vec::new();
+    if g.now_readable_bytes >= min {
+        parts.push(format!(
+            "Not counted as growth: {} in {} that diskwise couldn't read before.",
+            human_bytes(g.now_readable_bytes),
+            which(&g.now_readable)
+        ));
+    }
+    if g.not_readable_bytes >= min {
+        parts.push(format!(
+            "Not counted as freed: {} in {} that diskwise couldn't read this time.",
+            human_bytes(g.not_readable_bytes),
+            which(&g.not_readable)
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// The growth line when there are days of history: the change over the
@@ -137,6 +215,9 @@ pub fn trend_line(t: &history::Trend) -> Option<String> {
         } else {
             format!(", most of it in {} ({})", tilde(&s.path), signed(s.delta()))
         });
+    }
+    if let Some(note) = readable_short(t.unseen, history::DEFAULT_MIN_CHANGE) {
+        line.push_str(&format!("; {note}"));
     }
     line.push('.');
     Some(line)
@@ -212,6 +293,7 @@ mod tests {
                 parts: vec![],
             }],
             shrank: vec![],
+            ..Default::default()
         };
         let l = growth_line(&g, 100_000_000);
         assert!(l.starts_with("+3.2 GB since "), "{l}");
@@ -248,6 +330,7 @@ mod tests {
                 path: "/srv/b".into(),
                 sizes: vec![0, 1, 2_600_000_000],
             }],
+            unseen: 0,
         };
         assert_eq!(
             trend_line(&t).unwrap(),

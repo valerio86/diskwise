@@ -12,6 +12,8 @@ use crate::dupes;
 use crate::model::{ErrorSummary, LargeFile, LinkInfo, Node, NodeKind};
 
 const MAX_ERROR_SAMPLES: usize = 50;
+/// Most unreadable folders noted by path (growth comparisons use them).
+const MAX_UNREADABLE: usize = 20_000;
 
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
@@ -51,6 +53,8 @@ struct Ctx {
     seen_links: Mutex<HashSet<(u64, u64)>>,
     error_count: AtomicU64,
     error_samples: Mutex<Vec<String>>,
+    /// Display paths of what couldn't be read.
+    unreadable: Mutex<Vec<String>>,
     skipped_mounts: Mutex<Vec<String>>,
     protection: Protection,
     large_files: Mutex<Vec<LargeFile>>,
@@ -73,6 +77,16 @@ pub struct ScanOutput {
 }
 
 impl Ctx {
+    /// Note that `display` (a folder, or an entry whose kind is unknown)
+    /// couldn't be read, so a later scan that can read it doesn't take what's
+    /// inside for growth.
+    fn record_unreadable(&self, display: String) {
+        let mut u = self.unreadable.lock().unwrap();
+        if u.len() < MAX_UNREADABLE {
+            u.push(display);
+        }
+    }
+
     fn record_error(&self, path: &Path, err: &std::io::Error) {
         self.error_count.fetch_add(1, Ordering::Relaxed);
         let mut samples = self.error_samples.lock().unwrap();
@@ -108,6 +122,7 @@ pub fn scan(root: &Path, opts: ScanOptions) -> std::io::Result<ScanOutput> {
         seen_links: Mutex::new(HashSet::new()),
         error_count: AtomicU64::new(0),
         error_samples: Mutex::new(Vec::new()),
+        unreadable: Mutex::new(Vec::new()),
         skipped_mounts: Mutex::new(Vec::new()),
         protection: Protection::for_platform(crate::platform::CURRENT),
         large_files: Mutex::new(Vec::new()),
@@ -128,6 +143,11 @@ pub fn scan(root: &Path, opts: ScanOptions) -> std::io::Result<ScanOutput> {
     let errors = ErrorSummary {
         count: ctx.error_count.load(Ordering::Relaxed),
         samples: ctx.error_samples.into_inner().unwrap(),
+        unreadable: {
+            let mut u = ctx.unreadable.into_inner().unwrap();
+            u.sort();
+            u
+        },
     };
     let mut skipped_mounts = ctx.skipped_mounts.into_inner().unwrap();
     skipped_mounts.sort();
@@ -164,6 +184,7 @@ fn scan_dir(
         Ok(e) => e,
         Err(e) => {
             ctx.record_error(path, &e);
+            ctx.record_unreadable(display.to_string());
             node.incomplete = true;
             return node;
         }
@@ -186,6 +207,7 @@ fn scan_dir(
             Ok(m) => m,
             Err(e) => {
                 ctx.record_error(&child_path, &e);
+                ctx.record_unreadable(join(display, &entry.file_name().to_string_lossy()));
                 node.incomplete = true;
                 continue;
             }
@@ -375,6 +397,30 @@ mod tests {
     fn write(path: &Path, bytes: usize) {
         let mut f = fs::File::create(path).unwrap();
         f.write_all(&vec![1u8; bytes]).unwrap();
+    }
+
+    #[test]
+    fn unreadable_folders_are_noted_by_path() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root reads everything: nothing to test.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tmpdir("unreadable");
+        fs::create_dir_all(dir.join("locked/inner")).unwrap();
+        write(&dir.join("locked/inner/a.bin"), 4096);
+        fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+        let out = scan(&dir, ScanOptions::default());
+        fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+        let ScanOutput { tree, errors, .. } = out.unwrap();
+        assert!(tree.incomplete);
+        assert_eq!(errors.unreadable.len(), 1, "{:?}", errors.unreadable);
+        assert!(
+            errors.unreadable[0].ends_with("/locked"),
+            "{:?}",
+            errors.unreadable
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -43,6 +43,10 @@ pub struct Entry {
     #[serde(default = "yes")]
     pub one_filesystem: bool,
     pub tree: Node,
+    /// Folders the scan couldn't read (display paths). None in entries saved
+    /// before they were kept: then they're guessed from the tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<Vec<String>>,
 }
 
 fn yes() -> bool {
@@ -62,7 +66,10 @@ impl Entry {
             min_node_size: self.min_node_size,
             one_filesystem: self.one_filesystem,
             tree: self.tree,
-            errors: Default::default(),
+            errors: crate::model::ErrorSummary {
+                unreadable: self.unreadable.unwrap_or_default(),
+                ..Default::default()
+            },
             skipped_mounts: Vec::new(),
             system: None,
             large_files: Vec::new(),
@@ -154,6 +161,7 @@ pub fn save_keeping(dir: &Path, snap: &Snapshot, keep: usize) -> std::io::Result
         min_node_size: snap.min_node_size,
         one_filesystem: snap.one_filesystem,
         tree: snap.tree.clone(),
+        unreadable: Some(snap.errors.unreadable.clone()),
     };
     let kind = Kind::of(snap);
     let tag = kind.tag();
@@ -290,67 +298,197 @@ pub struct Growth {
     pub grew: Vec<Change>,
     /// Where space was freed, the same way.
     pub shrank: Vec<Change>,
+    /// Folders the earlier scan couldn't read and this one could (access was
+    /// granted), biggest first. What's in them isn't growth: it was there
+    /// before, unseen, so `before` counts it and `grew` leaves it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub now_readable: Vec<Change>,
+    /// Their total, smaller ones included.
+    #[serde(default)]
+    pub now_readable_bytes: u64,
+    /// Folders this scan couldn't read and the earlier one could: what was in
+    /// them isn't counted as freed (`after` counts it as it was).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_readable: Vec<Change>,
+    #[serde(default)]
+    pub not_readable_bytes: u64,
+}
+
+impl Growth {
+    /// The change, leaving out what one of the scans couldn't read.
+    pub fn delta(&self) -> i64 {
+        self.after as i64 - self.before as i64
+    }
 }
 
 /// Compare an older scan's tree with a newer one of the same root.
+///
+/// A folder one scan couldn't read (no Full Disk Access yet, another user's
+/// folder) is never taken for growth or freed space when the other scan
+/// could read it: it's listed apart (`now_readable`, `not_readable`), and the
+/// totals count it as if both scans had seen it.
 pub fn compare(old: &Entry, new: &Snapshot, min_change: u64) -> Growth {
     let root = new.display_root();
+    let new_unreadable = Some(new.errors.unreadable.as_slice());
+    let mut growth = compare_trees(
+        (&old.tree, old.unreadable.as_deref()),
+        (&new.tree, new_unreadable),
+        &root,
+        min_change,
+    )
+    .0;
+    growth.since = old.scanned_at;
+    growth.now = new.scanned_at;
+    growth
+}
+
+/// What a scan couldn't read: its list, or (None) guessed from its tree.
+type Side<'a> = (&'a Node, Option<&'a [String]>);
+
+/// `compare`, also returning every folder that one scan couldn't read, with
+/// what it adds to the newer scan (negative for `not_readable`).
+fn compare_trees(
+    old: Side,
+    new: Side,
+    root: &str,
+    min_change: u64,
+) -> (Growth, Vec<(String, i64)>) {
     let min = min_change.max(1) as i64;
-    let mut grew = diff(Some(&old.tree), &new.tree, &root, min);
-    let mut shrank = diff(Some(&new.tree), &old.tree, &root, min);
+    let mut up = Diff::new(min, old.1);
+    let (mut grew, unseen_before) = up.node(Some(old.0), new.0, root);
     // `diff` sees shrinkage as growth with the scans swapped: swap back.
+    let mut down = Diff::new(min, new.1);
+    let (mut shrank, unseen_after) = down.node(Some(new.0), old.0, root);
     fn swap(c: &mut Change) {
         std::mem::swap(&mut c.before, &mut c.after);
         c.parts.iter_mut().for_each(swap);
     }
     shrank.iter_mut().for_each(swap);
+    down.found.iter_mut().for_each(swap);
     grew.sort_by(|a, b| b.delta().cmp(&a.delta()).then(a.path.cmp(&b.path)));
     shrank.sort_by(|a, b| a.delta().cmp(&b.delta()).then(a.path.cmp(&b.path)));
-    Growth {
-        since: old.scanned_at,
-        now: new.scanned_at,
-        before: old.tree.allocated,
-        after: new.tree.allocated,
+    let shifts = up
+        .found
+        .iter()
+        .map(|c| (c.path.clone(), c.delta()))
+        .chain(down.found.iter().map(|c| (c.path.clone(), c.delta())))
+        .collect();
+    let listed = |mut v: Vec<Change>, by: fn(&Change) -> i64| {
+        v.retain(|c| by(c) >= min);
+        v.sort_by(|a, b| by(b).cmp(&by(a)).then(a.path.cmp(&b.path)));
+        v
+    };
+    let growth = Growth {
+        since: 0,
+        now: 0,
+        before: old.0.allocated + unseen_before,
+        after: new.0.allocated + unseen_after,
         grew,
         shrank,
-    }
+        now_readable: listed(up.found, |c| c.delta()),
+        now_readable_bytes: unseen_before,
+        not_readable: listed(down.found, |c| -c.delta()),
+        not_readable_bytes: unseen_after,
+    };
+    (growth, shifts)
 }
 
-/// Where `new` grew compared with `old`: the node itself if it's new, or if
-/// the bigger changes inside it explain less than half its growth; else those
-/// changes.
-fn diff(old: Option<&Node>, new: &Node, path: &str, min: i64) -> Vec<Change> {
-    let before = old.map_or(0, |o| o.allocated);
-    let delta = new.allocated as i64 - before as i64;
-    let mut inner = Vec::new();
-    if new.kind == NodeKind::Dir {
-        for c in &new.children {
-            if !matches!(c.kind, NodeKind::Dir | NodeKind::File) || (c.allocated as i64) < min {
-                continue;
-            }
-            let o = old.and_then(|o| {
-                o.children
-                    .iter()
-                    .find(|x| x.name == c.name && x.kind == c.kind)
-            });
-            inner.extend(diff(o, c, &join(path, &c.name), min));
+/// Where one tree grew compared with an older one.
+struct Diff<'a> {
+    min: i64,
+    /// What the older scan couldn't read (None: guess from its tree).
+    unreadable: Option<std::collections::HashSet<&'a str>>,
+    /// Folders the older scan couldn't read, with their sizes in both.
+    found: Vec<Change>,
+}
+
+impl<'a> Diff<'a> {
+    fn new(min: i64, unreadable: Option<&'a [String]>) -> Self {
+        Diff {
+            min,
+            unreadable: unreadable.map(|u| {
+                u.iter()
+                    .map(|p| match p.trim_end_matches('/') {
+                        "" => "/",
+                        p => p,
+                    })
+                    .collect()
+            }),
+            found: Vec::new(),
         }
     }
-    inner.sort_by(|a, b| b.delta().cmp(&a.delta()).then(a.path.cmp(&b.path)));
-    let explained: i64 = inner.iter().map(Change::delta).sum();
-    // Something new is the answer as a whole; otherwise go as deep as the
-    // growth is in one place.
-    if delta >= min && (old.is_none() || explained * 2 < delta) {
-        inner.truncate(3);
-        return vec![Change {
-            path: path.to_string(),
-            is_dir: new.kind == NodeKind::Dir,
-            before,
-            after: new.allocated,
-            parts: inner,
-        }];
+
+    /// Whether the older scan couldn't read `path` (a child of `parent`,
+    /// which it saw as `old`). Older entries don't list what couldn't be
+    /// read: then something missing from a folder that couldn't be read in
+    /// full is taken to be what couldn't (it's folded away, at no size).
+    fn unseen(&self, path: &str, parent: Option<&Node>, old: Option<&Node>) -> bool {
+        match &self.unreadable {
+            Some(set) => !set.is_empty() && set.contains(path),
+            None => old.is_none() && parent.is_some_and(|p| p.incomplete),
+        }
     }
-    inner
+
+    /// Where `new` grew compared with `old`: the node itself if it's new, or
+    /// if the bigger changes inside it explain less than half its growth;
+    /// else those changes. Also returns the bytes in `new` the older scan
+    /// couldn't read, which aren't growth.
+    fn node(&mut self, old: Option<&Node>, new: &Node, path: &str) -> (Vec<Change>, u64) {
+        let mut inner = Vec::new();
+        let mut unseen = 0;
+        if new.kind == NodeKind::Dir {
+            for c in &new.children {
+                if !matches!(c.kind, NodeKind::Dir | NodeKind::File) {
+                    continue;
+                }
+                let o = old.and_then(|o| {
+                    o.children
+                        .iter()
+                        .find(|x| x.name == c.name && x.kind == c.kind)
+                });
+                let p = join(path, &c.name);
+                if self.unseen(&p, old, o) {
+                    let before = o.map_or(0, |o| o.allocated);
+                    unseen += c.allocated.saturating_sub(before);
+                    self.found.push(Change {
+                        path: p,
+                        is_dir: c.kind == NodeKind::Dir,
+                        before,
+                        after: c.allocated,
+                        parts: Vec::new(),
+                    });
+                    continue;
+                }
+                if (c.allocated as i64) < self.min {
+                    continue;
+                }
+                let (changes, u) = self.node(o, c, &p);
+                inner.extend(changes);
+                unseen += u;
+            }
+        }
+        // What couldn't be read before was there all the same.
+        let before = old.map_or(0, |o| o.allocated) + unseen;
+        let delta = new.allocated as i64 - before as i64;
+        inner.sort_by(|a, b| b.delta().cmp(&a.delta()).then(a.path.cmp(&b.path)));
+        let explained: i64 = inner.iter().map(Change::delta).sum();
+        // Something new is the answer as a whole; otherwise go as deep as the
+        // growth is in one place.
+        if delta >= self.min && (old.is_none() || explained * 2 < delta) {
+            inner.truncate(3);
+            return (
+                vec![Change {
+                    path: path.to_string(),
+                    is_dir: new.kind == NodeKind::Dir,
+                    before,
+                    after: new.allocated,
+                    parts: inner,
+                }],
+                unseen,
+            );
+        }
+        (inner, unseen)
+    }
 }
 
 /// Size over time: the folder's total and its biggest growers, one value per
@@ -364,6 +502,10 @@ pub struct Trend {
     /// The folders that grew most over the period (as `compare` explains
     /// growth), biggest first.
     pub series: Vec<Series>,
+    /// Bytes added to the first point for what a scan couldn't read and a
+    /// later one could (negative: the other way round), so it isn't growth.
+    #[serde(default)]
+    pub unseen: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -384,6 +526,8 @@ impl Series {
 /// How `snap`'s folder changed over the last `days`: every saved scan of it
 /// made the same way, then `snap` itself, and the `top` folders that grew
 /// most (by at least `min_change`). None with fewer than three points.
+/// Folders a scan couldn't read are counted at each point as the scan after
+/// it saw them, so access granted or lost isn't drawn as growth.
 pub fn trend(dir: &Path, snap: &Snapshot, days: u32, top: usize, min_change: u64) -> Option<Trend> {
     let from = snap.scanned_at - i64::from(days) * 86_400;
     let kind = Kind::of(snap);
@@ -411,27 +555,53 @@ pub fn trend(dir: &Path, snap: &Snapshot, days: u32, top: usize, min_change: u64
     }
     let root = snap.display_root();
     let growth = compare(&entries[0], snap, min_change);
-    let trees: Vec<&Node> = entries
+    let sides: Vec<Side> = entries
         .iter()
-        .map(|e| &e.tree)
-        .chain([&snap.tree])
+        .map(|e| (&e.tree, e.unreadable.as_deref()))
+        .chain([(&snap.tree, Some(snap.errors.unreadable.as_slice()))])
         .collect();
+    // Between two points, what one of them couldn't read: earlier points
+    // count it as it was, so access granted (or lost) isn't a jump.
+    let shifts: Vec<Vec<(String, i64)>> = sides
+        .windows(2)
+        .map(|w| compare_trees(w[0], w[1], &root, min_change).1)
+        .collect();
+    let adjusted = |path: Option<&str>, sizes: Vec<u64>| -> Vec<u64> {
+        let mut later = 0i64;
+        let mut out = sizes;
+        for i in (0..out.len()).rev() {
+            out[i] = (out[i] as i64 + later).max(0) as u64;
+            if i > 0 {
+                later += shifts[i - 1]
+                    .iter()
+                    .filter(|(p, _)| path.is_none_or(|top| within(p, top)))
+                    .map(|(_, d)| d)
+                    .sum::<i64>();
+            }
+        }
+        out
+    };
     let series = growth
         .grew
         .iter()
         .take(top)
         .map(|c| Series {
             path: c.path.clone(),
-            sizes: trees.iter().map(|t| size_at(t, &root, &c.path)).collect(),
+            sizes: adjusted(
+                Some(&c.path),
+                sides.iter().map(|s| size_at(s.0, &root, &c.path)).collect(),
+            ),
         })
         .collect();
+    let total = adjusted(None, sides.iter().map(|s| s.0.allocated).collect());
     Some(Trend {
+        unseen: total[0] as i64 - sides[0].0.allocated as i64,
         at: entries
             .iter()
             .map(|e| e.scanned_at)
             .chain([snap.scanned_at])
             .collect(),
-        total: trees.iter().map(|t| t.allocated).collect(),
+        total,
         series,
     })
 }
@@ -459,6 +629,12 @@ fn size_at(tree: &Node, root: &str, path: &str) -> u64 {
         }
     }
     node.allocated
+}
+
+/// `path` is `top` or inside it.
+fn within(path: &str, top: &str) -> bool {
+    path.strip_prefix(top)
+        .is_some_and(|r| r.is_empty() || r.starts_with('/') || top.ends_with('/'))
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -516,6 +692,7 @@ mod tests {
             min_node_size: 0,
             one_filesystem: true,
             tree: s.tree.clone(),
+            unreadable: Some(s.errors.unreadable.clone()),
         }
     }
 
@@ -566,6 +743,154 @@ mod tests {
             .collect();
         assert_eq!(shrank, [("/srv/share/Downloads/big.iso", -800)]);
         assert_eq!(g.after as i64 - g.before as i64, 80 * MB as i64);
+    }
+
+    /// A folder `name` that couldn't be read: folded away at no size, its
+    /// parent marked.
+    fn locked(mut parent: Node) -> Node {
+        parent.incomplete = true;
+        parent
+    }
+
+    fn unreadable(mut s: Snapshot, paths: &[&str]) -> Snapshot {
+        s.errors.unreadable = paths.iter().map(|p| p.to_string()).collect();
+        s
+    }
+
+    #[test]
+    fn folders_that_could_not_be_read_are_not_growth() {
+        let photos = |mb| d("Photos", vec![f("a", mb)]);
+        // Before Full Disk Access: Messages couldn't be read.
+        let old = unreadable(
+            snap(
+                d(
+                    "/srv/share",
+                    vec![locked(d("Library", vec![f("prefs", 10)])), photos(500)],
+                ),
+                1000,
+            ),
+            &["/srv/share/Library/Messages"],
+        );
+        let new = snap(
+            d(
+                "/srv/share",
+                vec![
+                    d(
+                        "Library",
+                        vec![f("prefs", 10), d("Messages", vec![f("m", 1200)])],
+                    ),
+                    photos(800),
+                ],
+            ),
+            2000,
+        );
+        let g = compare(&entry(&old), &new, 100 * MB);
+        let grew: Vec<&str> = g.grew.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(grew, ["/srv/share/Photos/a"]);
+        assert!(g.shrank.is_empty());
+        assert_eq!(g.delta(), 300 * MB as i64);
+        assert_eq!(g.now_readable_bytes, 1200 * MB);
+        assert_eq!(g.now_readable[0].path, "/srv/share/Library/Messages");
+        let line = crate::overtime::growth_line(&g, 100 * MB);
+        assert!(
+            line.contains("; not counting 1.2 GB diskwise couldn't read before."),
+            "{line}"
+        );
+
+        // Saved before unreadable folders were kept: guessed from the tree.
+        let mut legacy = entry(&old);
+        legacy.unreadable = None;
+        let g = compare(&legacy, &new, 100 * MB);
+        assert_eq!(g.delta(), 300 * MB as i64);
+        assert_eq!(g.now_readable_bytes, 1200 * MB);
+
+        // Listed, and Messages isn't among them: it's new.
+        let listed = unreadable(old.clone(), &["/srv/share/Library/Other"]);
+        let g = compare(&entry(&listed), &new, 100 * MB);
+        assert_eq!(g.delta(), 1500 * MB as i64);
+        assert_eq!(g.now_readable_bytes, 0);
+        assert!(
+            g.grew
+                .iter()
+                .any(|c| c.path == "/srv/share/Library/Messages")
+        );
+
+        // The other way round: access lost isn't space freed.
+        let lost = unreadable(
+            snap(
+                d(
+                    "/srv/share",
+                    vec![locked(d("Library", vec![f("prefs", 10)])), photos(800)],
+                ),
+                3000,
+            ),
+            &["/srv/share/Library/Messages"],
+        );
+        let g = compare(&entry(&new), &lost, 100 * MB);
+        assert!(g.shrank.is_empty(), "{:?}", g.shrank);
+        assert_eq!(g.delta(), 0);
+        assert_eq!(g.not_readable_bytes, 1200 * MB);
+        let line = crate::overtime::growth_line(&g, 100 * MB);
+        assert!(line.contains("couldn't read this time"), "{line}");
+    }
+
+    #[test]
+    fn trend_isnt_a_jump_when_access_is_granted() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("trend-access-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let day = 86_400;
+        let at = |n: i64| n * day + day / 2;
+        let tree = |messages: bool, photos: u64| {
+            let lib = if messages {
+                d("Library", vec![d("Messages", vec![f("m", 1200)])])
+            } else {
+                locked(d("Library", vec![]))
+            };
+            d("/srv/share", vec![lib, d("Photos", vec![f("a", photos)])])
+        };
+        save(
+            &dir,
+            &unreadable(
+                snap(tree(false, 100), at(10)),
+                &["/srv/share/Library/Messages"],
+            ),
+        )
+        .unwrap();
+        save(&dir, &snap(tree(true, 200), at(11))).unwrap();
+        let now = snap(tree(true, 600), at(12));
+        let t = trend(&dir, &now, 30, 10, 100 * MB).unwrap();
+        assert_eq!(t.total, [1300 * MB, 1400 * MB, 1800 * MB]);
+        assert_eq!(t.unseen, 1200 * MB as i64);
+        assert_eq!(t.series.len(), 1);
+        assert_eq!(t.series[0].path, "/srv/share/Photos/a");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two saved scans compared, to check by eye:
+    /// `OLD=… NEW=… cargo test -p diskwise-core compare_saved_scans -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn compare_saved_scans() {
+        let old = load(Path::new(&std::env::var("OLD").unwrap())).unwrap();
+        let new = load(Path::new(&std::env::var("NEW").unwrap())).unwrap();
+        let root = new.clone().into_snapshot().display_root();
+        let g = compare_trees(
+            (&old.tree, old.unreadable.as_deref()),
+            (&new.tree, new.unreadable.as_deref()),
+            &root,
+            DEFAULT_MIN_CHANGE,
+        )
+        .0;
+        println!("{}", crate::overtime::growth_line(&g, DEFAULT_MIN_CHANGE));
+        println!("{:?}", crate::overtime::readable_note(&g, DEFAULT_MIN_CHANGE));
+        for c in g.grew.iter().take(8) {
+            println!("grew {:>8} {}", crate::human_bytes(c.delta() as u64), c.path);
+        }
+        for c in g.shrank.iter().take(5) {
+            println!("freed {:>8} {}", crate::human_bytes(c.delta().unsigned_abs()), c.path);
+        }
     }
 
     #[test]

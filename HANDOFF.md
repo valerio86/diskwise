@@ -99,6 +99,41 @@ subfolders. Agreed with the user:
    preselected (re-verified before acting).
 Total `dupes` on the user's home: ~3.9 s vs 3.2 s for v0.2.5, reading less.
 
+**Also on main: access changes aren't growth.** The user noticed Over time
+overestimating growth after access to new folders. Their history showed it:
+home 80 → 110 GB from 28 to 29 Nov, 23 GB of it `~/Library/Messages` & co.
+becoming readable with Full Disk Access (an unreadable folder is folded into
+"(smaller items)" at no size, so it looked new); and `/Users/demo` (84 GB)
+readable once, then not. Now:
+- The scan keeps every unreadable folder's display path
+  (`ErrorSummary::unreadable`, sorted, ≤ 20,000); history entries save it
+  (`Entry::unreadable`, `None` in entries saved before).
+- `history::compare_trees`: a folder the earlier scan couldn't read →
+  `Growth::now_readable(_bytes)`, the other way → `not_readable(_bytes)`;
+  neither is growth/freed, and `before`/`after` count them as if both scans
+  saw them (so `Growth::delta()` is the real change). Older entries: a child
+  missing from a folder marked `incomplete` is taken to be what couldn't be
+  read (guess; can mistake a new folder in `~/Library` for one).
+- `trend`: earlier points are shifted by what a later scan could read
+  (`Trend::unseen`), series too.
+- Wording: `overtime::readable_short` ("; not counting 23.4 GB diskwise
+  couldn't read before") in growth/trend lines and the TUI headings;
+  `readable_note` (folders by name) in the app (`unseen_note`) and CLI
+  `growth` sections.
+- Ignored test `history::compare_saved_scans` (OLD=… NEW=…) compares two
+  saved scans by eye. 28→29 Nov home: +6.8 GB, 23.4 GB not counted.
+
+**Not done yet: APFS clones counted in full.** Whole-disk scans of the
+user's Mac say ~820 GB on a 228 GB disk (171 GB used): Chrome keeps ~280
+clones of itself in `/private/var/folders/…/com.google.Chrome.code_sign_clone/`
+(2.4 GB each, all shared). Measured (2026-12-05): `ATTR_CMNEXT_PRIVATESIZE`
+for files ≥ 1 MB = 48k getattrlist calls on the Data volume (vs 968k for every
+file), finds 646 of 678 GB shared, no clear cost in scan time (7.2 s either
+way; noisy). Plan: one getattrlist per file ≥ 1 MB for private size + clone id
+(`ATTR_CMNEXT_CLONEID`: same id = pure clones), count shared bytes once per
+clone id like hard links. Partial clones (changed after cloning) get a new
+id: still overcounted.
+
 **v0.2.5 (2026-12-04): marking several duplicate
 groups, and "share a lot of files" pairs.** The user had ~40 near-identical
 wallpaper rows and asked to do many at once; their folders (`~/Pictures/2017-wallpapers`,
