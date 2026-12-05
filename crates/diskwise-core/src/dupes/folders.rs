@@ -1200,6 +1200,14 @@ mod tests {
         // The default scan (files under 10 MiB are folded into their folder).
         let snap = crate::snapshot(&d, crate::ScanOptions::default(), false).unwrap();
         let r = find_dupes(&snap, None, None, &super::super::Prefs::default());
+        if !crate::platform::can_clone(&d) {
+            // Without clones (ext4 in CI) such a pair can't free anything: it
+            // isn't listed, and its files stay listed as files.
+            assert!(r.near_folders.is_empty(), "{:?}", r.near_folders);
+            assert_eq!(r.groups.len(), 6);
+            std::fs::remove_dir_all(&d).unwrap();
+            return;
+        }
         assert_eq!(r.near_folders.len(), 1, "{:?}", r.near_folders);
         let n = &r.near_folders[0];
         assert!(n.overlap && !n.contained, "{n:?}");

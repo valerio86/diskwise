@@ -794,14 +794,23 @@ mod tests {
             .unwrap();
         app.mark_similar();
         assert_eq!(app.dupe_marked.len(), 3, "{:?}", app.status);
+        // The Trash for each, whatever the disk (store once needs clones).
+        for g in app.dupe_groups.iter_mut() {
+            if app.dupe_marked.contains(&g.id) {
+                g.copies[1].action = Some(Action::Trash);
+            }
+        }
         app.request_dupe_actions();
         let Some(Modal::ConfirmDupes { plan, groups, .. }) = app.modal.take() else {
             panic!("expected a confirmation: {:?}", app.modal);
         };
         assert_eq!((groups, plan.len()), (3, 3));
         assert!(plan.iter().all(|s| !s.target.copy.ends_with("q.jpg")));
-        let msg = app.apply_dupes(&plan, |_: &Path| Err("no Trash here".into()));
-        assert!(msg.starts_with("Stored 3 copies once"), "{msg}");
+        let msg = app.apply_dupes(&plan, |p: &Path| {
+            std::fs::remove_file(p).map_err(|e| e.to_string())
+        });
+        assert!(msg.starts_with("Moved 3 copies to the Trash"), "{msg}");
+        assert!(d.join("Pictures/2017/q.jpg").exists() && d.join("Elsewhere/q.jpg").exists());
         assert!(app.dupe_marked.is_empty(), "marks are cleared after");
         // Marking all, then again, clears them.
         app.dupe_groups.truncate(2);
