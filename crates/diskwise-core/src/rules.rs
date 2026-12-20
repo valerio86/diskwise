@@ -113,7 +113,17 @@ pub struct RuleDef {
     pub kind: KindFilter,
     pub min_size: Option<String>,
     pub older_than_days: Option<u32>,
-    pub sibling: Option<String>,
+    /// Only if one of these files exists next to the match (e.g. `Cargo.toml`).
+    /// One name or a list; any of them will do.
+    #[serde(
+        default,
+        deserialize_with = "one_or_many",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub sibling: Vec<String>,
+    /// Only folders holding this file (e.g. `CACHEDIR.TAG`, `CMakeCache.txt`).
+    /// It says what the folder is, so `recognizes` checks it too.
+    pub contains: Option<String>,
     /// Only if a sibling is a newer version of the same thing: `tool-1.2` next
     /// to `tool-1.10`, `157.0.1` next to `158.0.2`. The newest is never matched.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -130,6 +140,33 @@ pub struct RuleDef {
     pub why: String,
     pub how: String,
     pub prevent: Option<String>,
+}
+
+/// A string or a list of strings.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+    })
+}
+
+/// Whether one of `names` (none: no condition) is next to `fs_path`.
+fn has_sibling(fs_path: &str, names: &[String]) -> bool {
+    names.is_empty()
+        || Path::new(fs_path)
+            .parent()
+            .is_some_and(|dir| names.iter().any(|s| dir.join(s).exists()))
+}
+
+/// Whether the folder at `fs_path` holds the file a rule's `contains` names.
+fn holds(fs_path: &str, contains: Option<&String>) -> bool {
+    contains.is_none_or(|f| Path::new(fs_path).join(f).is_file())
 }
 
 fn is_false(b: &bool) -> bool {
@@ -244,9 +281,11 @@ impl RuleSet {
     }
 
     /// Whether some rule is about `path` (a node of `kind`), whatever its
-    /// size, age or sibling conditions say: a folder a rule knows but didn't
-    /// suggest isn't "unrecognized".
-    pub fn recognizes(&self, path: &str, kind: NodeKind) -> bool {
+    /// size or age say: a folder a rule knows but didn't suggest isn't
+    /// "unrecognized". A rule's `sibling` and `contains` files say what the
+    /// folder is (a `build/` without a project file is nobody's build
+    /// output), so they're checked, at `fs_path` (where it really is).
+    pub fn recognizes(&self, path: &str, fs_path: &str, kind: NodeKind) -> bool {
         self.include.matches(path).into_iter().any(|g| {
             let r = &self.rules[self.owner[g]];
             let kind_ok = match r.def.kind {
@@ -254,7 +293,10 @@ impl RuleSet {
                 KindFilter::Dir => kind == NodeKind::Dir,
                 KindFilter::File => kind == NodeKind::File,
             };
-            kind_ok && !r.exclude.is_match(path)
+            kind_ok
+                && !r.exclude.is_match(path)
+                && has_sibling(fs_path, &r.def.sibling)
+                && holds(fs_path, r.def.contains.as_ref())
         })
     }
 
@@ -263,7 +305,8 @@ impl RuleSet {
         self.rule_for_at(path, path, node, now)
     }
 
-    /// Like `rule_for`, but conditions that look at the disk (`sibling`, `from`)
+    /// Like `rule_for`, but conditions that look at the disk (`sibling`,
+    /// `contains`, `from`)
     /// use `fs_path`: on macOS a display path like /.adobeTemp/x isn't where the
     /// file is (/System/Volumes/Data/.adobeTemp/x).
     pub fn rule_for_at(
@@ -316,11 +359,9 @@ impl Rule {
                 .def
                 .older_than_days
                 .is_none_or(|d| now - node.newest_mtime >= i64::from(d) * DAY)
-            && self.def.sibling.as_ref().is_none_or(|s| {
-                Path::new(fs_path)
-                    .parent()
-                    .is_some_and(|dir| dir.join(s).exists())
-            })
+            && has_sibling(fs_path, &self.def.sibling)
+            && (self.def.contains.is_none()
+                || node.kind == NodeKind::Dir && holds(fs_path, self.def.contains.as_ref()))
             && (!self.def.older_version || has_newer_version(node, siblings))
             && (self.def.from.is_empty() || self.downloaded_from_listed_domain(fs_path))
     }
@@ -943,6 +984,126 @@ mod tests {
         // The display path has no Cargo.toml next to it on disk; the real one does.
         assert!(rs.rule_for("/shown/proj/target", &n, 0).is_none());
         assert!(rs.rule_for_at("/shown/proj/target", &real, &n, 0).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn build_output_rules() {
+        let dir = std::env::temp_dir().join(format!("diskwise-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mk = |p: &str| std::fs::create_dir_all(dir.join(p)).unwrap();
+        let touch = |p: &str| std::fs::write(dir.join(p), "").unwrap();
+        mk("rust/target");
+        touch("rust/Cargo.toml");
+        mk("gradle/build");
+        touch("gradle/build.gradle.kts");
+        mk("cmake/build");
+        touch("cmake/build/CMakeCache.txt");
+        mk("godot/build");
+        touch("godot/project.godot");
+        mk("tool/cache");
+        touch("tool/cache/CACHEDIR.TAG");
+        mk("plain/stuff");
+
+        let rs = RuleSet::builtin_for(&MACOS).unwrap();
+        let now = 1_800_000_000;
+        // Rules match the path shown (in a home folder); disk checks use the real one.
+        let id = |p: &str, mtime: i64| {
+            let n = node(NodeKind::Dir, 5 << 30, mtime);
+            let real = dir.join(p).display().to_string();
+            rs.rule_for_at(&format!("/Users/v/Development/{p}"), &real, &n, now)
+                .map(|(_, r)| (r.def.id.clone(), r.def.safety))
+        };
+        let dormant = now - 60 * DAY;
+        let fresh = now - DAY;
+        assert_eq!(
+            id("rust/target", dormant),
+            Some(("rust-target".into(), Safety::Safe))
+        );
+        assert_eq!(
+            id("rust/target", fresh),
+            Some(("rust-target-active".into(), Safety::Caution))
+        );
+        // Any of a list of siblings will do.
+        assert_eq!(
+            id("gradle/build", fresh).map(|(i, _)| i).as_deref(),
+            Some("build-output-gradle")
+        );
+        assert_eq!(
+            id("cmake/build", fresh).map(|(i, _)| i).as_deref(),
+            Some("build-output-cmake")
+        );
+        // A build/ folder nothing says is rebuildable (Godot's exports) isn't
+        // claimed, nor taken for known (it stays for the "Unrecognized" list).
+        assert_eq!(id("godot/build", dormant), None);
+        let known = |p: &str| {
+            let real = dir.join(p).display().to_string();
+            rs.recognizes(&format!("/Users/v/Development/{p}"), &real, NodeKind::Dir)
+        };
+        assert!(!known("godot/build"));
+        assert!(known("rust/target"));
+        // The Gradle home isn't a project's build output, even next to a build.gradle.
+        mk("home/.gradle");
+        touch("home/build.gradle");
+        let n = node(NodeKind::Dir, 5 << 30, fresh);
+        let real = dir.join("home/.gradle").display().to_string();
+        assert!(rs.rule_for_at("/Users/v/.gradle", &real, &n, now).is_none());
+        // A tagged cache in iCloud Drive isn't suggested: trashing it deletes it everywhere.
+        let real = dir.join("tool/cache").display().to_string();
+        assert!(
+            rs.rule_for_at("/Users/v/Library/Mobile Documents/x/cache", &real, &n, now)
+                .is_none()
+        );
+        assert_eq!(
+            id("tool/cache", fresh).map(|(i, _)| i).as_deref(),
+            Some("cachedir-tag")
+        );
+        assert_eq!(id("plain/stuff", dormant), None);
+        // `contains` only applies to folders.
+        let f = node(NodeKind::File, 5 << 30, fresh);
+        let real = dir.join("tool/cache").display().to_string();
+        assert!(
+            rs.rule_for_at("/Users/v/Development/tool/cache", &real, &f, now)
+                .is_none()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recognizes_checks_contains() {
+        let dir = std::env::temp_dir().join(format!("diskwise-recog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("tagged")).unwrap();
+        std::fs::create_dir_all(dir.join("plain")).unwrap();
+        std::fs::write(dir.join("tagged/CACHEDIR.TAG"), "").unwrap();
+        let src = format!(
+            r#"
+            [[rule]]
+            id = "t"
+            title = "t"
+            match = ["{}/**"]
+            kind = "dir"
+            contains = "CACHEDIR.TAG"
+            sibling = ["a", "b"]
+            category = "cache"
+            safety = "caution"
+            action = "trash"
+            why = ""
+            how = ""
+        "#,
+            dir.display()
+        );
+        let rs = RuleSet::from_sources(&MACOS, &[("test", &src)]).unwrap();
+        let p = |n: &str| dir.join(n).display().to_string();
+        // A catch-all pattern with `contains` doesn't make every folder known.
+        // Neither `a` nor `b` is next to them yet.
+        assert!(!rs.recognizes(&p("tagged"), &p("tagged"), NodeKind::Dir));
+        std::fs::write(dir.join("b"), "").unwrap();
+        assert!(rs.recognizes(&p("tagged"), &p("tagged"), NodeKind::Dir));
+        assert!(!rs.recognizes(&p("plain"), &p("plain"), NodeKind::Dir));
+        // Disk checks use the real path, not the one shown.
+        assert!(!rs.recognizes("/shown/tagged", &p("tagged"), NodeKind::Dir));
+        assert_eq!(rs.rules()[0].def.sibling, ["a", "b"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

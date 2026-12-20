@@ -142,7 +142,25 @@ clones of itself in `/private/var/folders/…/com.google.Chrome.code_sign_clone/
   compared (`Kind::matches`), or every clone would read as freed. History
   restarts once on macOS.
 - Still overcounted: partial clones (changed after cloning get a new id),
-  clone files under 1 MB.
+  clone files under 64 KiB (1 MB until 0.2.6).
+
+**On main since v0.2.6 (2026-12-20, unreleased): smaller clones, build output.**
+The user found two gaps after deleting 20 GiB of diskwise's own `target/`:
+- **Clones from 64 KiB** (`scan::CLONE_MIN`, was 1 MB). Each of Chrome's 332
+  code-sign clones had 908 files under 1 MB (106 MB), still counted 332×:
+  whole disk 192.5 GB vs df 173 GB. From 64 KiB: 158.3 GB, same scan time
+  (every file: 157.0 GB but +5–8 s). `Entry::clone_min` records the cutoff;
+  macOS entries with another one aren't compared, so history restarts once.
+- **Build output of active projects** (agreed with the user): `rust-target`
+  (30 days quiet, safe) is followed by `rust-target-active` (caution, any
+  age: warns of a full rebuild and apps bundled in target/). New rules, each
+  keyed on the project file, never on a bare `build/` (the user's Godot
+  exports in `vanth/build`): JS (`.next` & co + package.json), SwiftPM
+  `.build`, Gradle `build`/`.gradle`, CMake (`contains = "CMakeCache.txt"`),
+  Dart/Zig/Python tool caches, and fallback `cachedir-tag` (`~/**` folders
+  holding `CACHEDIR.TAG`). Rule engine: `sibling` takes one name or a list;
+  new `contains` condition, also checked by `recognizes` (else the `~/**`
+  pattern would leave the explain "Unrecognized" list empty).
 
 **v0.2.5 (2026-12-04): marking several duplicate
 groups, and "share a lot of files" pairs.** The user had ~40 near-identical

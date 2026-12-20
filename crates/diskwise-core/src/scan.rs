@@ -12,9 +12,12 @@ use crate::dupes;
 use crate::model::{ErrorSummary, LargeFile, LinkInfo, Node, NodeKind};
 
 const MAX_ERROR_SAMPLES: usize = 50;
-/// Files this big or bigger are checked for clones (APFS): they hold almost
-/// all the space clones share, at a twentieth of the calls of checking all.
-const CLONE_MIN: u64 = 1 << 20;
+/// Files this big or bigger are checked for clones (APFS). From 64 KiB they
+/// hold almost all the space clones share: in an app bundle cloned hundreds
+/// of times (Chrome's in /private/var/folders) files of 64 KiB-1 MB are a
+/// fifth of the files but 97% of the bytes under 1 MB, and the scan takes
+/// no measurably longer. Checking every file adds seconds for ~1% more.
+pub(crate) const CLONE_MIN: u64 = 64 << 10;
 /// Most unreadable folders noted by path (growth comparisons use them).
 const MAX_UNREADABLE: usize = 20_000;
 
@@ -564,6 +567,45 @@ mod tests {
         assert_eq!(names, ["own.bin"]);
         assert!(tree.allocated < 7 * mb as u64, "{}", tree.allocated);
         assert!(tree.allocated >= 6 * mb as u64, "{}", tree.allocated);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An app bundle cloned many times (Chrome's code-sign clones) is mostly
+    /// files under 1 MB: from 64 KiB they count once too.
+    #[test]
+    fn clones_of_files_under_1_mb_are_counted_once() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("small-clones-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("app")).unwrap();
+        if !crate::platform::can_clone(&dir) {
+            fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        let kb = 1024;
+        // 8 files of 200 KiB = 1.6 MB per copy, cloned 9 times.
+        for f in 0..8u32 {
+            let bytes: Vec<u8> = (0..200 * kb)
+                .map(|i| ((i as u32 * 7 + f) % 251) as u8)
+                .collect();
+            fs::write(dir.join(format!("app/{f}.bin")), &bytes).unwrap();
+        }
+        for c in 0..9 {
+            let to = dir.join(format!("clone-{c}"));
+            fs::create_dir(&to).unwrap();
+            for f in 0..8 {
+                crate::platform::clone_file(
+                    &dir.join(format!("app/{f}.bin")),
+                    &to.join(format!("{f}.bin")),
+                )
+                .unwrap();
+            }
+        }
+        let ScanOutput { tree, .. } = scan(&dir, ScanOptions::default()).unwrap();
+        // Counted once: ~1.6 MB, not 10 × 1.6 MB.
+        assert!(tree.allocated < 2 * 1024 * kb as u64, "{}", tree.allocated);
+        assert!(tree.allocated >= 1600 * kb as u64, "{}", tree.allocated);
         fs::remove_dir_all(&dir).unwrap();
     }
 

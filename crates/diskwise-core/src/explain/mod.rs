@@ -466,7 +466,8 @@ pub fn rule_snippet(req: &Request, exp: &Explanation) -> Option<String> {
         kind: KindFilter::Any,
         min_size: None,
         older_than_days: None,
-        sibling: None,
+        sibling: Vec::new(),
+        contains: None,
         older_version: false,
         from: Vec::new(),
         fallback: false,
@@ -659,6 +660,7 @@ fn join(dir: &str, name: &str) -> String {
 }
 
 struct Picker<'a> {
+    snap: &'a Snapshot,
     places: Places,
     rules: &'a RuleSet,
     claimed: HashSet<&'a str>,
@@ -679,7 +681,9 @@ impl Picker<'_> {
             || (!top
                 && node.kind != NodeKind::Rest
                 && (self.places.area(path) == Area::Never
-                    || self.rules.recognizes(path, node.kind)))
+                    || self
+                        .rules
+                        .recognizes(path, &self.snap.real_path(path), node.kind)))
         {
             return 0;
         }
@@ -770,6 +774,7 @@ pub fn candidates(
 ) -> Vec<Request> {
     let platform = snap.platform();
     let mut p = Picker {
+        snap,
         places: Places::new(snap),
         rules,
         claimed: findings

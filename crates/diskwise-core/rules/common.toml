@@ -14,7 +14,9 @@
 #   kind             "dir" | "file" | "any" (default any)
 #   min_size         smallest node to report, e.g. "50M" (default 50M)
 #   older_than_days  only if nothing inside changed for this long
-#   sibling          only if this file exists next to the match (e.g. Cargo.toml)
+#   sibling          only if this file exists next to the match (e.g. Cargo.toml);
+#                    a list means any of them
+#   contains         only folders holding this file (e.g. CMakeCache.txt)
 #   older_version    only if a sibling is a newer version of the same thing
 #                    (`tool-1.2` next to `tool-1.10`); the newest never matches
 #   from             only files recorded as downloaded from these domains
@@ -45,6 +47,91 @@ safety = "safe"
 action = "trash"
 why = "Compiled artifacts for a Rust project you haven't built in a month. `cargo build` regenerates them."
 how = "Run `cargo clean` in the project, or move target/ to the Trash."
+
+[[rule]]
+id = "rust-target-active"
+title = "Rust build output (projects built recently)"
+match = ["~/**/target"]
+kind = "dir"
+sibling = "Cargo.toml"
+category = "developer"
+safety = "caution"
+action = "trash"
+why = "Compiled artifacts for a Rust project built in the last month. `cargo build` regenerates them, but the next build compiles everything again, which can take minutes. Debug builds of a busy project easily reach tens of GB."
+how = "If you're between builds, run `cargo clean` in the project (or move target/ to the Trash). Copy out anything you run from it first, such as an app bundled into target/."
+prevent = "`cargo install cargo-sweep`, then `cargo sweep --time 30` in a project removes only what no build used for 30 days."
+
+[[rule]]
+id = "build-output-js"
+title = "JavaScript build output and caches"
+match = [
+  "~/**/.next", "~/**/.nuxt", "~/**/.svelte-kit", "~/**/.turbo",
+  "~/**/.parcel-cache", "~/**/.angular",
+]
+exclude = ["~/**/node_modules/**"]
+kind = "dir"
+sibling = "package.json"
+category = "developer"
+safety = "caution"
+action = "trash"
+why = "Build output and caches of Next.js, Nuxt, SvelteKit, Turborepo, Parcel or the Angular CLI. The project's build or dev command makes them again."
+how = "Stop the project's dev server, then move the folder to the Trash. The next build is slower."
+
+[[rule]]
+id = "build-output-swift"
+title = "Swift package build output"
+match = ["~/**/.build"]
+kind = "dir"
+sibling = "Package.swift"
+category = "developer"
+safety = "caution"
+action = "trash"
+why = "What Swift Package Manager builds and downloads for a package. `swift build` makes it again."
+how = "Run `swift package clean` (build output) or `swift package reset` (also downloaded dependencies) in the package, or move .build/ to the Trash with nothing building."
+
+[[rule]]
+id = "build-output-gradle"
+title = "Gradle build output"
+match = ["~/**/build", "~/**/.gradle"]
+# The Gradle home (wrapper downloads, caches, init scripts) isn't a project's.
+exclude = ["~/.gradle"]
+kind = "dir"
+sibling = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]
+category = "developer"
+safety = "caution"
+action = "trash"
+why = "Compiled classes, packaged apps and Gradle's per-project caches. The next `./gradlew build` makes them again."
+how = "Run `./gradlew clean` in the project, or move the folder to the Trash with Gradle and the IDE closed. Copy out any package you need first (an APK or a JAR)."
+
+[[rule]]
+id = "build-output-cmake"
+title = "CMake build folders"
+match = ["~/**/build", "~/**/build-*", "~/**/cmake-build-*", "~/**/out/build/*"]
+kind = "dir"
+contains = "CMakeCache.txt"
+category = "developer"
+safety = "caution"
+action = "trash"
+why = "A CMake build folder (it holds `CMakeCache.txt`): compiled objects and generated build files. Configuring and building again makes it again."
+how = "Copy out anything you need from it (a built program or package), then move the folder to the Trash. Reconfigure with the same options as before: they're in `CMakeCache.txt`."
+
+[[rule]]
+id = "build-output-other"
+title = "Dart, Zig and Python tool caches"
+match = [
+  "~/**/.dart_tool", "~/**/.zig-cache", "~/**/zig-cache", "~/**/.tox",
+  "~/**/.mypy_cache", "~/**/.pytest_cache", "~/**/.ruff_cache",
+]
+kind = "dir"
+sibling = [
+  "pubspec.yaml", "build.zig", "pyproject.toml", "setup.py", "setup.cfg",
+  "tox.ini", "requirements.txt",
+]
+category = "developer"
+safety = "safe"
+action = "trash"
+why = "Caches and build state of Dart/Flutter, Zig, tox, mypy, pytest or Ruff for one project. The tool makes them again on its next run."
+how = "Move the folder to the Trash. The tool's next run is slower."
 
 [[rule]]
 id = "rust-old-toolchains"
@@ -215,6 +302,25 @@ safety = "review"
 action = "in_app"
 why = "Local machine-learning model weights. They can be downloaded again, but often run to several GB each."
 how = "Remove models you no longer use with the tool's own command (`ollama rm <model>`, `huggingface-cli delete-cache`)."
+
+[[rule]]
+id = "cachedir-tag"
+fallback = true
+title = "Folders marked as caches"
+match = ["~/**"]
+# Not what's already in the Trash, nor synced folders: trashing a synced cache
+# deletes it on every device.
+exclude = [
+  "~/.Trash/**", "~/.local/share/Trash/**", "~/Library/Mobile Documents/**",
+  "~/Library/CloudStorage/**",
+]
+kind = "dir"
+contains = "CACHEDIR.TAG"
+category = "cache"
+safety = "caution"
+action = "trash"
+why = "The program that made this folder marked it as a cache (with a `CACHEDIR.TAG` file, a standard backup tools also skip): everything in it can be made again."
+how = "Quit the program that uses it, then move the folder to the Trash. Its next run makes it again, which may take a while."
 
 # ── Your files ──────────────────────────────────────────────────────────────
 #

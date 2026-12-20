@@ -163,10 +163,14 @@ system light/dark setting.
 
 Everything diskwise finds is grouped by how safe it is to act on:
 
-- **safe**: nothing is lost (caches, logs, build output, installers you can
-  download again)
+- **safe**: nothing is lost (caches, logs, build output of projects you
+  haven't built for a month, installers you can download again)
 - **caution**: safe after a preparatory step (quit the app first, check the
-  project)
+  project). Build output of projects you're working on is here: Rust
+  `target/`, Gradle and CMake build folders, `.next`, SwiftPM's `.build`,
+  folders tagged with `CACHEDIR.TAG`. Each is recognized by its project file
+  (or `CMakeCache.txt` inside), never by a name like `build/` alone, which
+  could hold an app's exports
 - **review**: your data or a judgment call, plus explanations of space you
   can't simply delete (Preboot, snapshots, the gap a file walk can't see)
 
@@ -378,7 +382,9 @@ Rules live in [`crates/diskwise-core/rules/`](crates/diskwise-core/rules/):
 `macos.toml` and `linux.toml`. They are compiled into the binary; `diskwise
 rules [--os linux]` lists them. A rule matches absolute paths with globs
 (`~/` = every home folder) plus optional conditions: `kind`, `min_size`,
-`older_than_days`, `sibling` (e.g. only `target/` next to a `Cargo.toml`),
+`older_than_days`, `sibling` (e.g. only `target/` next to a `Cargo.toml`; a
+list means any of them), `contains` (only folders holding a file, such as
+`CMakeCache.txt`),
 `older_version` (only when a sibling is a newer version of the same thing,
 such as an old browser framework version or VS Code extension; the newest
 never matches), and `from = ["domain", …]` (files macOS recorded as
@@ -400,7 +406,7 @@ the same `id` as a built-in one replaces it.
 
 Snapshots record the OS they were taken on, so a Linux server's snapshot can
 be copied to a Mac and analyzed with `suggest --from` (with Linux rules).
-Checks that look at the live filesystem (`sibling`, `from`) don't match on the
+Checks that look at the live filesystem (`sibling`, `contains`, `from`) don't match on the
 other machine, so those items fall through to more cautious suggestions.
 
 Other filesystems mounted inside the scan root are not entered (use
@@ -418,13 +424,13 @@ Other filesystems mounted inside the scan root are not entered (use
   the gap between the Data volume's usage and the scan total is reported
   explicitly; on Linux, nearly full filesystems get a finding of their own.
 
-- **APFS clones are counted once** (macOS): files of 1 MB or more are checked
+- **APFS clones are counted once** (macOS): files of 64 KiB or more are checked
   for clones (copy-on-write copies, such as Finder's Duplicate, or the
   hundreds Chrome keeps of itself in `/private/var/folders`), and a family
   of pure clones counts its shared storage once, under the first by path.
   Clones changed since they were made, and smaller files, still count in
-  full. Growth isn't compared with macOS scans saved before diskwise did
-  this (0.2.6): history starts again from there.
+  full. Growth isn't compared with macOS scans that checked from another
+  size (1 MB until 0.2.6, none before it): history starts again from there.
 
 ## Settings
 

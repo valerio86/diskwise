@@ -52,6 +52,12 @@ pub struct Entry {
     /// hundreds of clones of itself, which would read as hundreds of GB.
     #[serde(default)]
     pub clones_once: bool,
+    /// The smallest file checked for clones. Entries with another cutoff
+    /// (diskwise 0.2.6 checked from 1 MB) counted smaller clones in full, so
+    /// they aren't compared on macOS either: Chrome's clones alone differ by
+    /// tens of GB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_min: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -147,7 +153,8 @@ impl Kind {
             && e.min_node_size == self.min_node_size
             && e.one_filesystem == self.one_filesystem
             // Only macOS scans count clones once (Linux can't tell them).
-            && (e.clones_once || e.os != "macos")
+            && (e.os != "macos"
+                || e.clones_once && e.clone_min == Some(crate::scan::CLONE_MIN))
     }
 }
 
@@ -170,6 +177,7 @@ pub fn save_keeping(dir: &Path, snap: &Snapshot, keep: usize) -> std::io::Result
         tree: snap.tree.clone(),
         unreadable: Some(snap.errors.unreadable.clone()),
         clones_once: true,
+        clone_min: Some(crate::scan::CLONE_MIN),
     };
     let kind = Kind::of(snap);
     let tag = kind.tag();
@@ -702,6 +710,7 @@ mod tests {
             tree: s.tree.clone(),
             unreadable: Some(s.errors.unreadable.clone()),
             clones_once: true,
+            clone_min: Some(crate::scan::CLONE_MIN),
         }
     }
 
@@ -944,6 +953,30 @@ mod tests {
         // Too few points: nothing to draw.
         assert!(trend(&dir, &now, 1, 10, 100 * MB).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn macos_scans_compare_only_with_the_same_clone_cutoff() {
+        let mut s = snap(d("/System/Volumes/Data", vec![f("a", 1)]), 1000);
+        s.os = "macos".into();
+        let kind = Kind::of(&s);
+        let mut e = entry(&s);
+        e.min_node_size = s.min_node_size;
+        assert!(kind.matches(&e));
+        // Saved by 0.2.6 (clones from 1 MB) or before clones counted once.
+        e.clone_min = None;
+        assert!(!kind.matches(&e));
+        e.clone_min = Some(1 << 20);
+        assert!(!kind.matches(&e));
+        e.clone_min = Some(crate::scan::CLONE_MIN);
+        e.clones_once = false;
+        assert!(!kind.matches(&e));
+        // Linux scans don't see clones: the cutoff doesn't matter.
+        e.os = "linux".into();
+        e.clone_min = None;
+        let mut l = s.clone();
+        l.os = "linux".into();
+        assert!(Kind::of(&l).matches(&e));
     }
 
     #[test]
