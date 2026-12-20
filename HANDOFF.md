@@ -144,7 +144,7 @@ clones of itself in `/private/var/folders/…/com.google.Chrome.code_sign_clone/
 - Still overcounted: partial clones (changed after cloning get a new id),
   clone files under 64 KiB (1 MB until 0.2.6).
 
-**On main since v0.2.6 (2026-12-20, unreleased): smaller clones, build output.**
+**v0.2.7 (2026-12-20): smaller clones, build output.**
 The user found two gaps after deleting 20 GiB of diskwise's own `target/`:
 - **Clones from 64 KiB** (`scan::CLONE_MIN`, was 1 MB). Each of Chrome's 332
   code-sign clones had 908 files under 1 MB (106 MB), still counted 332×:
